@@ -292,7 +292,8 @@ static int context_try(struct sftl *fs, u32 sb)
 	u32 cursor = 0, runs = 0, used = 0;
 	u32 i;
 	u64 base = fs->probe[sb].first_weave;
-	u32 sec = 0, sec_idx = 0;
+	u32 sec = 0, sec_idx = 0, fixed_lbas;
+	bool short_tree;
 	u8 *pagebuf;
 	int ret;
 
@@ -301,24 +302,46 @@ static int context_try(struct sftl *fs, u32 sb)
 	if (!pagebuf)
 		return -ENOMEM;
 
-	for (i = 0; i < SFTL_CTX_PAGES; i++) {
-		u32 row = i;
-		u32 w = fs->shape[sb].width;
-		u8 st;
+	/*
+	 * Pages 0..5 (sections 1, 2, 3, 5, 6) must all be there.  The tree
+	 * section that follows is 32 LBAs in the contexts iOS usually writes,
+	 * but iOS 8.4.1 on a freshly restored, nearly empty disk writes it 16
+	 * LBAs long (a 40-LBA context, pages 10..13 erased).  So from page 6 on
+	 * an erased page ends the fixed part; anything else unreadable is an
+	 * error, and nothing may be programmed after the first erased page.
+	 */
+	{
+		u32 pages = SFTL_CTX_PAGES;
 
-		ret = read_page(fs, fs->shape[sb].bank[row % w], sb, row / w,
-				false, pagebuf + i * SFTL_PAGE_SIZE,
-				pagebuf + SFTL_CTX_PAGES * SFTL_PAGE_SIZE +
-				i * SFTL_META_PAGE, &st);
-		if (ret)
-			goto out;
-		if (!status_ok(st)) {
-			ret = -EIO;
-			goto out;
+		for (i = 0; i < SFTL_CTX_PAGES; i++) {
+			u32 row = i;
+			u32 w = fs->shape[sb].width;
+			u8 st;
+
+			ret = read_page(fs, fs->shape[sb].bank[row % w], sb, row / w,
+					false, pagebuf + i * SFTL_PAGE_SIZE,
+					pagebuf + SFTL_CTX_PAGES * SFTL_PAGE_SIZE +
+					i * SFTL_META_PAGE, &st);
+			if (ret)
+				goto out;
+			if (st == SFTL_ST_ERASED && i > SFTL_CTX_TREE_VBA / SFTL_LBAS_PER_PAGE &&
+			    pages == SFTL_CTX_PAGES) {
+				pages = i;
+				continue;
+			}
+			if (pages != SFTL_CTX_PAGES && st != SFTL_ST_ERASED) {
+				ret = -EIO;	/* programmed after a hole */
+				goto out;
+			}
+			if (pages == SFTL_CTX_PAGES && !status_ok(st)) {
+				ret = -EIO;
+				goto out;
+			}
 		}
+		fixed_lbas = pages * SFTL_LBAS_PER_PAGE;
 	}
 
-	for (i = 0; i < SFTL_CTX_LBAS; i++) {
+	for (i = 0; i < fixed_lbas; i++) {
 		const u8 *meta = pagebuf + SFTL_CTX_PAGES * SFTL_PAGE_SIZE +
 				 (i / 4) * SFTL_META_PAGE + (i % 4) * SFTL_META_LBA;
 
@@ -333,6 +356,10 @@ static int context_try(struct sftl *fs, u32 sb)
 		}
 		sec_idx++;
 	}
+	short_tree = fixed_lbas < SFTL_CTX_LBAS;
+	if (short_tree)
+		sftl_info("context sb %u: %u LBAs, tree section %u (short)", sb,
+			  fixed_lbas, fixed_lbas - SFTL_CTX_TREE_VBA);
 
 	/* Stats section is LBAs 4..7 = page 1. */
 	memcpy(fs->stats, pagebuf + 1 * SFTL_PAGE_SIZE, SFTL_PAGE_SIZE);
@@ -380,8 +407,10 @@ static int context_try(struct sftl *fs, u32 sb)
 		for (t = 0; t < limit; t++) {
 			const u8 *img;
 
-			if (t < SFTL_TREE_LBAS) {
+			if (t < fixed_lbas - SFTL_CTX_TREE_VBA) {
 				img = pagebuf + 6 * SFTL_PAGE_SIZE + t * SFTL_LBA_SIZE;
+			} else if (short_tree) {
+				break;	/* a short section never continues */
 			} else {
 				u32 o = 24 + t, bank, page, slot;
 				u8 st;
@@ -419,8 +448,16 @@ static int context_try(struct sftl *fs, u32 sb)
 	if (used > SFTL_TREE_LBAS)
 		sftl_warn("context sb %u: tree of %u LBAs, longer than the usual %u",
 			  sb, used, SFTL_TREE_LBAS);
-	if (cursor != fs->total_lbas)
+	if (cursor != fs->total_lbas) {
+		if (short_tree) {
+			/* only a short tree that maps the whole disk is taken */
+			sftl_warn("context sb %u: short tree covers %u LBAs of %u", sb,
+				  cursor, fs->total_lbas);
+			ret = -EIO;
+			goto out;
+		}
 		sftl_info("context sb %u: tree covers %u LBAs of %u", sb, cursor, fs->total_lbas);
+	}
 
 	fs->ctx_sb = sb;
 	fs->ctx_weave = base;
