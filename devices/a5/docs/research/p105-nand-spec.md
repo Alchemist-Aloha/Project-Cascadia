@@ -723,6 +723,11 @@ exactly that: iOS leaves no hole before a BTOC `[THIS: all 1033]`.
 One context copy occupies an all-4-bank superblock from its first VBA: 24 LBAs of fixed
 sections, then the tree. With a 32-LBA tree that is 56 LBAs in 14 pages, written at weaves
 +0..+55 from a base weave `W` `[W0C sb519]`. A longer tree makes the context longer (§4.5).
+A shorter one makes it shorter: iOS 8.4.1 on a freshly restored, nearly empty disk wrote a
+16-LBA tree (7 LBAs used), so a 40-LBA context in 10 pages with pages 10..13 erased
+`[iPad2,5 12H321 fresh restore: sb188, then sb344 at a later boot]`. A reader takes the tree
+section as ending at the first erased page from page 7 on, and accepts that only when the
+tree covers every LBA; the writer still pads to 32 LBAs, which iOS reads (rung 6).
 The order is:
 
 | section | flag byte | layout | pages | evidence |
