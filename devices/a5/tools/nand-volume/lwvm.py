@@ -8,6 +8,7 @@ volume, plan its removal, check with iOS's own validator.
   lwvm.py create HEADER OUT --size 8G [--uuid HEX32]   two volumes -> three
   lwvm.py remove HEADER OUT [--saved TWO_VOLUME_HEADER] three -> two
   lwvm.py validate HEADER                            iOS's CRC + validator
+  lwvm.py backup-lba HEADER                          LBA of the backup copy
   lwvm.py selftest FIXTURES_DIR                      spec 8.1 cases
 
 HEADER files are the 4096 bytes of LBA 0.  Nothing here touches a device.
@@ -20,11 +21,34 @@ import uuid
 import zlib
 
 BLOCK = 4096
-CHUNK = 16 << 20
-MEDIA = 16000000000
-NCHUNKS = MEDIA // CHUNK                      # 953 on the media
 LOW = 0x4000 + 2 * BLOCK                      # lowest partition start
-BOUND = LOW + (NCHUNKS - 8) * CHUNK           # 15854493696, highest end
+# The media: 16 GB (16 MiB chunks) or the 32 GB iPad mini (32 MiB chunks).
+# iOS's own property function (lwvm_validate.props) gives 953 chunks for both;
+# the usable end is BOUND.  set_media() picks them from a header's media size.
+MEDIAS = (16000000000, 32000000000)
+
+
+class LwvmError(Exception):
+    pass
+
+
+def chunk_of(media):
+    c = 16 << 20
+    while media > c * 1024:
+        c *= 2
+    return c
+
+
+def set_media(media):
+    global MEDIA, CHUNK, NCHUNKS, BOUND
+    if media not in MEDIAS:
+        raise LwvmError('media size %d, expected one of %s' % (media, MEDIAS))
+    MEDIA = media
+    CHUNK = chunk_of(media)
+    NCHUNKS = MEDIA // CHUNK                  # 953 on both
+    BOUND = LOW + (NCHUNKS - 8) * CHUNK       # 15854493696 / 31708962816, highest end
+
+
 MAGIC = bytes.fromhex('6a9088cf8afd630ae351e24887e0b98b')
 HFS_TYPE = bytes.fromhex('48465300000011aaaa1100306543ecac')
 LINUX_TYPE = bytes.fromhex('0fc63daf848347728e793d69d8477de4')
@@ -34,8 +58,7 @@ SYSTEM, DATA, LINUX = 0, 1, 2
 MIN_HFS_BLOCKS = 524288                       # Data keeps at least 2 GiB
 
 
-class LwvmError(Exception):
-    pass
+set_media(16000000000)
 
 
 def ceil_chunks(n):
@@ -67,8 +90,7 @@ class Header:
             raise LwvmError('no LwVM magic')
         self.media_guid = raw[16:32]
         self.media_size, self.count, self.crc = struct.unpack_from('<QII', raw, 0x20)
-        if self.media_size != MEDIA:
-            raise LwvmError('media size %d, expected %d' % (self.media_size, MEDIA))
+        set_media(self.media_size)
         if self.count > 8:
             raise LwvmError('%d partitions' % self.count)
         self.parts = [Part(raw[ENTRIES + 128 * i:ENTRIES + 128 * (i + 1)]) for i in range(self.count)]
@@ -140,7 +162,7 @@ def ios_check(raw, fixcrc=False):
     """(CRC check, validator, log lines) from iOS's code, both results signed."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import lwvm_validate
-    c, v, msgs = lwvm_validate.check(raw, fixcrc=fixcrc)
+    c, v, msgs = lwvm_validate.check(raw, media_size=MEDIA, fixcrc=fixcrc)
     signed = lambda x: x - (1 << 32) if x >= 0x80000000 else x
     return signed(c), signed(v), msgs
 
@@ -383,6 +405,7 @@ def main():
     sub = ap.add_subparsers(dest='cmd', required=True)
     s = sub.add_parser('show'); s.add_argument('header')
     s = sub.add_parser('validate'); s.add_argument('header')
+    s = sub.add_parser('backup-lba'); s.add_argument('header')
     s = sub.add_parser('create'); s.add_argument('header'); s.add_argument('out')
     s.add_argument('--size', required=True); s.add_argument('--uuid')
     s = sub.add_parser('remove'); s.add_argument('header'); s.add_argument('out')
@@ -397,6 +420,10 @@ def main():
         h = Header(raw)
         if a.cmd == 'show':
             print(describe(h))
+        elif a.cmd == 'backup-lba':
+            if not h.crc_ok():
+                raise LwvmError('header CRC mismatch')
+            print(CHUNK // BLOCK - 1)
         elif a.cmd == 'validate':
             check_shape(h)
             check_ios(h, raw)

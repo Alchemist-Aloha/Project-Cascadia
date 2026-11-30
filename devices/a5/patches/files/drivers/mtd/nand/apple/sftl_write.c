@@ -143,9 +143,12 @@ static int open_frontier(struct sftl *fs)
 	return 0;
 }
 
+/* Whole pages for the entries and the terminator: 4, 8 (or 12 on 32 GB). */
 static u32 nb_for_entries(u32 entries)
 {
-	return entries + 1 <= SFTL_PAGE_SIZE / 16 ? 4 : 8;
+	u32 pages = (entries + 1 + SFTL_PAGE_SIZE / 16 - 1) / (SFTL_PAGE_SIZE / 16);
+
+	return pages * SFTL_LBAS_PER_PAGE;
 }
 
 /* Would a page with up to 4 more entries still fit? */
@@ -153,7 +156,7 @@ static bool frontier_has_room(const struct sftl_frontier *fr)
 {
 	u32 ents = fr->nent + SFTL_LBAS_PER_PAGE;
 
-	if (ents + 1 > 2 * SFTL_PAGE_SIZE / 16)
+	if (ents + 1 > SFTL_BTOC_MAX * SFTL_LBA_SIZE / 16)
 		return false;
 	return fr->next + SFTL_LBAS_PER_PAGE <= fr->capacity - nb_for_entries(ents);
 }
@@ -1089,9 +1092,9 @@ int sftl_writer_start(struct sftl *fs, unsigned int verify_every)
 	w->meta_pool = sftl_alloc(SFTL_BATCH_PAGES * SFTL_META_PAGE);
 	w->pend_lba = sftl_alloc(SFTL_BATCH_PAGES * SFTL_LBAS_PER_PAGE * sizeof(u32));
 	w->pend_vba = sftl_alloc(SFTL_BATCH_PAGES * SFTL_LBAS_PER_PAGE * sizeof(u32));
-	w->entries = sftl_alloc(2 * SFTL_PAGE_SIZE / 16 * sizeof(*w->entries));
+	w->entries = sftl_alloc(SFTL_MAX_BTOC_LBAS * SFTL_LBA_SIZE / 16 * sizeof(*w->entries));
 	w->check_data = sftl_alloc(SFTL_PAGE_SIZE);
-	w->btoc_img = sftl_alloc(2 * SFTL_PAGE_SIZE);
+	w->btoc_img = sftl_alloc(SFTL_MAX_BTOC_LBAS * SFTL_LBA_SIZE);
 	w->ctx_pages = sftl_alloc(SFTL_CTX_MAX_PAGES * (SFTL_PAGE_SIZE + SFTL_META_PAGE));
 	w->ctx_prog = sftl_alloc(SFTL_CTX_MAX_PAGES * sizeof(*w->ctx_prog));
 	w->gc_list = sftl_alloc(SFTL_MAX_VICTIMS * SFTL_LBAS_PER_SB * sizeof(u32));

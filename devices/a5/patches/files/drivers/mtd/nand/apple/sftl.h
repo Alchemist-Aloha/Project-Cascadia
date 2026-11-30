@@ -27,7 +27,7 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 #endif
 
-#define SFTL_BANKS		4
+#define SFTL_MAX_BANKS		8	/* 2 buses x up to 4 CAUs (the 32 GB package) */
 #define SFTL_LBA_SIZE		4096u
 #define SFTL_LBAS_PER_PAGE	4u
 #define SFTL_PAGE_SIZE		16384u
@@ -40,6 +40,9 @@ typedef uint64_t u64;
  *
  *   040472P_HYNIX_B_   1064 blocks x 256 pages, 1055 SBs of 4096 LBAs (the reference)
  *   030800P            2088 blocks x 128 pages, 2079 SBs of 2048 LBAs
+ *   040471P_SNDSK_19   4 CAUs x 1056 blocks x 256 pages (32 GB): 8 banks,
+ *                      1052 SBs of 8192 LBAs; VBAs need 24 bits, so the
+ *                      unmapped VBA is 0xffffff (docs/research/p105-nand-32gb.md)
  *
  * Everything below follows from blocks, pages and the superblock count; the
  * tree minimum and one word of the signature block are as found on media.
@@ -47,6 +50,8 @@ typedef uint64_t u64;
  */
 struct sftl_geo {
 	const char *name;
+	u32 banks;		/* 4, or 8 on the 32 GB package */
+	u32 unmapped;		/* "no mapping" VBA, in memory and in the tree */
 	u32 blocks;		/* per bank */
 	u32 mlc_pages, slc_pages;
 	u32 lbas_per_sb;	/* banks x MLC pages x LBAs per page */
@@ -54,6 +59,7 @@ struct sftl_geo {
 	u32 total_lbas;		/* reported + 16 hidden */
 	u32 vfl_a, vfl_b;	/* VFL context blocks of every bank */
 	u32 tree_min;		/* tree LBAs of the smallest context iOS writes */
+	u32 btoc_max;		/* largest BTOC (LBAs) iOS writes: 8, or 12 on 32 GB */
 	u32 sig_word12;		/* signature block, u32 at 128 + 4 * 12 */
 	/* context layout, in LBAs: base, stats, SB array, user seqs, read counts */
 	u32 sec_lbas[5];
@@ -61,14 +67,17 @@ struct sftl_geo {
 };
 
 extern struct sftl_geo sftl_geo;
-int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages);
+int sftl_geo_select(u32 banks, u32 blocks, u32 mlc_pages, u32 slc_pages);
 
 /* Upper bounds over the known packages, for arrays sized at build time. */
 #define SFTL_MAX_BLOCKS		2088u
 #define SFTL_MAX_PAGES		256u
 #define SFTL_MAX_SB		2079u
 #define SFTL_MAX_CTX_TREE_VBA	32u
+#define SFTL_MAX_BTOC_LBAS	12u	/* the 32 GB package: 4, 8 or 12 seen */
+#define SFTL_BTOC_MAX		(sftl_geo.btoc_max)
 
+#define SFTL_BANKS		(sftl_geo.banks)
 #define SFTL_BLOCKS		(sftl_geo.blocks)
 #define SFTL_MLC_PAGES		(sftl_geo.mlc_pages)
 #define SFTL_SLC_PAGES		(sftl_geo.slc_pages)
@@ -86,8 +95,11 @@ int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages);
 #define SFTL_TREE_MAX_LBAS	512u
 #define SFTL_CTX_MAX_PAGES	((SFTL_MAX_CTX_TREE_VBA + SFTL_TREE_MAX_LBAS) / SFTL_LBAS_PER_PAGE)
 
-/* In-memory and on-media "no mapping" VBA. */
-#define SFTL_UNMAPPED		0x7fffffu
+/*
+ * In-memory and on-media "no mapping" VBA: 0x7fffff on the 16 GB packages,
+ * 0xffffff on the 32 GB one, where 0x7fffff is a real VBA (sb 1023).
+ */
+#define SFTL_UNMAPPED		(sftl_geo.unmapped)
 
 /* LBA tokens in BTOC entries and metadata. */
 #define SFTL_TOKEN_PAD		0xffff0000u
@@ -169,7 +181,7 @@ struct sftl_useq {
 /* The physical shape of a superblock: the banks that carry it, in order. */
 struct sftl_sb_shape {
 	u8 width;
-	u8 bank[SFTL_BANKS];
+	u8 bank[SFTL_MAX_BANKS];
 };
 
 /* First-VBA facts for one superblock, from the mount-time scan. */
@@ -262,7 +274,7 @@ struct sftl {
 	void *hw;
 
 	/* VFL */
-	u16 *usage[SFTL_BANKS];
+	u16 *usage[SFTL_MAX_BANKS];
 	u32 reported_lbas;
 	u32 vfl_block;
 	u32 vfl_log_pages;
@@ -322,6 +334,7 @@ struct sftl_part {
 	char name[36];
 	u64 start, end, attrs;
 	u32 nlbas;
+	u32 chunk_lbas;			/* the media's LwVM chunk, in LBAs */
 	u16 chunk[SFTL_LWVM_CHUNKS];	/* logical chunk -> physical chunk */
 	u32 nchunks;
 };
@@ -329,6 +342,7 @@ struct sftl_part {
 struct sftl_lwvm {
 	u32 nparts;
 	u64 media_size;
+	u32 chunk_lbas;			/* 4096 (16 MiB) on 16 GB, 8192 (32 MiB) on 32 GB */
 	struct sftl_part part[SFTL_MAX_PARTS];
 };
 
@@ -479,6 +493,7 @@ int sftl_erase_spare(struct sftl *fs, u32 sb);
 
 /* sftl_lwvm.c */
 u32 sftl_crc32(const u8 *p, u32 len);
+u32 sftl_lwvm_chunk_lbas(u64 media_size);
 int sftl_lwvm_parse(const u8 *hdr, const u8 *backup, struct sftl_lwvm *out);
 int sftl_lwvm_load(struct sftl *fs, struct sftl_lwvm *out);
 int sftl_part_lba(const struct sftl_part *p, u32 rel_lba, u32 *lba);

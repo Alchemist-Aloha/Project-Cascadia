@@ -38,7 +38,9 @@ void sftl_btoc_append(struct sftl_btoc_entry *ent, u32 *n, u64 first_weave,
 u32 sftl_btoc_build(const struct sftl_btoc_entry *ent, u32 n, u8 *img, u32 *nb_out,
 		    u32 force_nb)
 {
-	u32 nb = force_nb ? force_nb : (n + 1 <= SFTL_PAGE_SIZE / 16 ? 4 : 8);
+	/* whole pages for the entries and the terminator: 4, 8 (12 on 32 GB) */
+	u32 nb = force_nb ? force_nb :
+		 (n + 1 + SFTL_PAGE_SIZE / 16 - 1) / (SFTL_PAGE_SIZE / 16) * SFTL_LBAS_PER_PAGE;
 	u32 i;
 
 	memset(img, 0, nb * SFTL_LBA_SIZE);

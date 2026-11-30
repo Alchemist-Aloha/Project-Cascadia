@@ -6,8 +6,9 @@
  *  1. mount; both header copies must equal the header the plan was made from,
  *     or (an earlier run stopped half way) the backup already holds the plan;
  *     the plan must parse as a valid LwVM header here too;
- *  2. write LBA 4095 (backup), read back; write LBA 0 (primary), read back;
- *     LBAs 1-3 and 4092-4094 unchanged;
+ *  2. write the backup (the last LBA of chunk 0: 4095 with 16 MiB chunks,
+ *     8191 with the 32 GB media's 32 MiB), read back; write LBA 0 (primary),
+ *     read back; LBAs 1-3 and the three below the backup unchanged;
  *  3. commit (close the frontier, write a context), so iOS never boots on an
  *     open Linux frontier;
  *  4. fresh mount: both copies equal the plan, nothing to replay, and the
@@ -20,9 +21,11 @@
 #include "lwvmw.h"
 
 #define LBA_PRIMARY	0u
-#define LBA_BACKUP	4095u
+/* set by lwvmw_run from the header's media size before anything is read */
+static u32 lba_backup = 4095u;
+#define LBA_BACKUP	lba_backup
 
-static const u32 neighbours[] = { 1, 2, 3, 4092, 4093, 4094 };
+static u32 neighbours[] = { 1, 2, 3, 4092, 4093, 4094 };
 
 static u64 fnv(const u8 *p, u32 n)
 {
@@ -125,6 +128,16 @@ int lwvmw_run(const struct lwvmw_args *a)
 		sftl_err("lwvmw: the header planned from does not parse (%d)", ret);
 		goto out;
 	}
+	if (sftl_get64(a->to + 0x20) != lv->media_size) {
+		sftl_err("lwvmw: the plan's media size differs from the header's");
+		ret = -EINVAL;
+		goto out;
+	}
+	lba_backup = lv->chunk_lbas - 1;
+	for (i = 3; i < 6; i++)
+		neighbours[i] = lba_backup - 6 + i;
+	sftl_info("lwvmw: media %llu bytes, chunk %u LBAs, backup at LBA %u",
+		  (unsigned long long)lv->media_size, lv->chunk_lbas, lba_backup);
 	fs = w_mount(a);
 	if (!fs) {
 		ret = -EIO;

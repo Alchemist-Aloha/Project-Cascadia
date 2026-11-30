@@ -769,7 +769,15 @@ static int ppn_bringup(struct apple_ppn *p)
 	p->geo.supported = p->geo.reference ||
 		(p->geo.ncau == NCAU && !memcmp(fw, "030800P\0\0\0\0\0\0\0\0\0", 16) && p->geo.blocks == 2088 &&
 		 p->geo.mlc_pages == 128 && p->geo.slc_pages == 64 && p->geo.page_bits == 7 &&
-		 p->geo.block_bits == 12 && p->geo.cau_bits == 1);
+		 p->geo.block_bits == 12 && p->geo.cau_bits == 1) ||
+		/*
+		 * The 32 GB package: 4 CAUs per CE, 8 banks.  Layout read off its
+		 * own media (2026-11-30, docs/research/p105-nand-32gb.md) and
+		 * checked offline on a full dump (nand-offline, 8-bank profile).
+		 */
+		(p->geo.ncau == NCAU_MAX && !memcmp(fw, "040471P_SNDSK_19", 16) &&
+		 p->geo.blocks == 1056 && p->geo.mlc_pages == 256 && p->geo.slc_pages == 128 &&
+		 p->geo.page_bits == 8 && p->geo.block_bits == 11 && p->geo.cau_bits == 4);
 	if (!p->geo.supported && allow_write) {
 		dev_err(p->dev, "package %16pE is not a supported one: refusing allow_write\n", fw);
 		ret = -ENODEV;
@@ -884,6 +892,8 @@ int apple_ppn_erase(struct apple_ppn *p, unsigned int bank, unsigned int block)
 
 	if (!allow_write || !p->geo.supported)
 		return -EPERM;
+	if (bank >= NBUS * p->geo.ncau || block >= p->geo.blocks)
+		return -EINVAL;
 	if (inject_erase_now()) {
 		dev_warn(p->dev, "erase bank %u block %u: injected failure\n", bank, block);
 		return -EIO;
@@ -957,6 +967,10 @@ int apple_ppn_program(struct apple_ppn *p, const struct sftl_prog *pages, unsign
 
 	if (!allow_write || !p->geo.supported)
 		return -EPERM;
+	for (i = 0; i < n; i++)
+		if (pages[i].bank >= NBUS * p->geo.ncau || pages[i].block >= p->geo.blocks ||
+		    pages[i].page >= (pages[i].slc ? p->geo.slc_pages : p->geo.mlc_pages))
+			return -EINVAL;
 	for (i = 0; i < n; i++)
 		count[pages[i].bank & 1]++;
 

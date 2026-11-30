@@ -98,7 +98,9 @@ Superblocks: blocks 1..1051 (+ sb 0 with no blocks) = **1052**. 1016 are 8 banks
 - SB array `valid` equals the tree's per-SB count on **all 1052** SBs (903 973 mapped).
   Types: 1 ×5, 3 ×204, 4 ×1 (sb 1002, open), 7 ×2 (896, 971), 8 ×1 (sb 0), 9 ×839.
 - BTOC: last `nb` VBAs of the SB's capacity (sb 701, width 7: VBAs 7164..7167 of 7168,
-  `nb` 4, flags `0x9`, `max_weave_add` 7164).
+  `nb` 4, flags `0x9`, `max_weave_add` 7164). **`nb` is 4, 8 or 12** here (flags 8/9,
+  16, 24; 12 on 8 of 204 closed SBs): an 8192-LBA SB can need three pages of entries.
+  The spec's "4 or 8" is the 16 GB media's; a reader takes any multiple of 4 up to 12.
 
 Verified against page metadata (type 1/2, LBA field = the tree's LBA), every mapped LBA
 of four whole superblocks: sb 1024 (VBAs above `0x7fffff`) 8187/8187, sb 1002 535/535,
@@ -117,9 +119,30 @@ sb 443 793/793, sb 701 (width 7) 7163/7163.
    spec §6.6) must accept the planned header before anything is written.
 5. Signature block `c101` on bank 2 block 1054: to be compared byte for byte (not yet
    read in full here).
-6. The backup LwVM header (LBA 4095) is **all zeros** after this restore; the primary is
-   valid. The installer stops on this ("header write was interrupted"), but iOS reads
-   the backup only when the primary fails (spec §6.3).
+6. LwVM's chunk is **32 MiB** on this media (iOS's property function, run offline:
+   953 chunks of 32 MiB, usable end 31708962816), so the backup header is the last LBA
+   of chunk 0, **LBA 8191** (byte-identical to LBA 0 here). LBA 4095 is simply unmapped;
+   the installer's "the two LwVM header copies differ" came from reading 4095.
 
-Not done: write tests of any kind, the offline `nandtest` against a full dump of this
-package, the signature block's bytes, FPart's `fsys` entry.
+Signature block (bank 2 block 1054, SLC page 0): `xrmw` 0 6 1 1 0 2 2 0x20000 0 1 0
+**16** 2, words at 32: `1, 0x600` -- identical to the reference.
+
+## 5. Offline results (full dump, 2026-11-30, branch a5-32gb-nand)
+
+`NANDTEST_GEO=8:1056,256,128 nandtest <full dump>` (64 segments, 34 GB, no failed read):
+
+| suite | result |
+|---|---|
+| read side (VFL, scan, context, valid counts, golden context, golden BTOC, replay, whole map, LwVM) | 23/23 |
+| `--write` | 39/39 |
+| `--faults` | 55/55 |
+| `--recover` | 8/8 |
+| `--rung3` .. `--rung7` | 1, 1, 1, 3, 2 |
+| `--lwvm` (this header -> 8 GiB Linux plan) | 23/23 |
+
+Golden context: iOS's sb 971 rebuilt byte for byte (8328 normalised runs). Golden BTOC:
+203 of 204 identical, sb 366 differs in one entry's `user` only (as on the reference).
+Replay: sb 1002 (closed since) 7644, sb 96 (open) 7920; hidden LBA 7812515 ends at
+`0xc1eef` (sb 96, bank 3 page 247 slot 3), its last write. Commits on the overlay load
+with the same map digest; rung 7 reclaim + commit, moved LBAs read back.
+`lwvm.py create ... --size 8G` on this header: iOS's validator accepts the plan.

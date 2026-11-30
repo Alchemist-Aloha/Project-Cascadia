@@ -94,8 +94,11 @@ ios_up() {
 # Both header copies from iOS's whole-media device into $1; equal or stop.
 ios_read_header() {
     ios "dd if=/dev/rdisk0 bs=4096 count=1 2>/dev/null" </dev/null > "$1" || fail "reading LBA 0"
-    ios "dd if=/dev/rdisk0 bs=4096 skip=4095 count=1 2>/dev/null" </dev/null > "$1.backup" || fail "reading LBA 4095"
     [ "$(wc -c < "$1" | tr -d " ")" = 4096 ] || fail "LBA 0: $(wc -c < "$1" | tr -d " ") bytes"
+    # The backup is the last LBA of LwVM's chunk 0: 4095 with 16 MiB chunks (16 GB),
+    # 8191 with 32 MiB (the 32 GB iPad mini).  The chunk follows the media size.
+    local bk; bk=$("$PY" "$T/lwvm.py" backup-lba "$1") || fail "LBA 0 is not an LwVM header of a known media size"
+    ios "dd if=/dev/rdisk0 bs=4096 skip=$bk count=1 2>/dev/null" </dev/null > "$1.backup" || fail "reading LBA $bk"
     cmp -s "$1" "$1.backup" || fail "the two LwVM header copies differ: a header write was interrupted.
     Boot the Linux image and run this again: it finishes or reports what is on the media."
     rm -f "$1.backup"

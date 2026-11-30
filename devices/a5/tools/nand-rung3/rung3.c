@@ -171,9 +171,9 @@ int rung3_run(const struct rung3_args *a)
 	src = sftl_alloc((size_t)n * SFTL_LBA_SIZE);
 	buf = sftl_alloc(SFTL_PAGE_SIZE);
 	meta = sftl_alloc(SFTL_META_PAGE);
-	img = sftl_alloc(2 * SFTL_PAGE_SIZE);
-	rebuilt = sftl_alloc(2 * SFTL_PAGE_SIZE);
-	ent = sftl_alloc(2 * SFTL_PAGE_SIZE / 16 * sizeof(*ent));
+	img = sftl_alloc(SFTL_MAX_BTOC_LBAS * SFTL_LBA_SIZE);
+	rebuilt = sftl_alloc(SFTL_MAX_BTOC_LBAS * SFTL_LBA_SIZE);
+	ent = sftl_alloc(SFTL_MAX_BTOC_LBAS * SFTL_LBA_SIZE / 16 * sizeof(*ent));
 	vbas = sftl_alloc(n * sizeof(*vbas));
 	if (!src || !buf || !meta || !img || !rebuilt || !ent || !vbas) {
 		ret = -ENOMEM;

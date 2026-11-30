@@ -32,12 +32,38 @@ static u32 sec_lbas(u32 bytes)
  * of 48 LBAs (sections 4, 4, 8, 12, 4, then a 16-LBA tree), signature word
  * 12 = 18; 4000 random LBAs of its tree land on pages naming them.
  */
-int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages)
+int sftl_geo_select(u32 banks, u32 blocks, u32 mlc_pages, u32 slc_pages)
 {
 	struct sftl_geo *g = &sftl_geo;
 
 	memset(g, 0, sizeof(*g));
-	if (blocks == 1064 && mlc_pages == 256 && slc_pages == 128) {
+	g->banks = 4;
+	g->unmapped = 0x7fffffu;
+	g->total_lbas = 3906266u;
+	g->btoc_max = 8;
+	if (banks == 8 && blocks == 1056 && mlc_pages == 256 && slc_pages == 128) {
+		/*
+		 * The 32 GB package (040471P_SNDSK_19, 4 CAUs per CE), read off
+		 * iOS 8.4.1's media on 2026-11-30: VFL header 1052 SBs and
+		 * 7812500 LBAs, the VFL log in block 1055 of banks 0..3 (the
+		 * alternate copy is 1055 of banks 4..7), iOS's context of 56 LBAs
+		 * (4, 4, 4, 8, 4, then a 32-LBA tree), signature word 12 = 16,
+		 * unmapped runs 0xffffff in the tree.  docs/research/p105-nand-32gb.md
+		 */
+		g->name = "040471P_SNDSK_19 4x1056x256";
+		g->banks = 8;
+		g->unmapped = 0xffffffu;
+		g->num_sb = 1052;
+		g->vfl_a = 1055;
+		g->vfl_b = 1055;
+		g->tree_min = 32;
+		g->sig_word12 = 16;
+		g->total_lbas = 7812516u;
+		/* closed SBs with nb 4, 8 and 12 on the media (12: 8 of 243) */
+		g->btoc_max = 12;
+	} else if (banks != 4) {
+		return -ENODEV;
+	} else if (blocks == 1064 && mlc_pages == 256 && slc_pages == 128) {
 		g->name = "040472P_HYNIX_B_ 1064x256";
 		g->num_sb = 1055;
 		g->vfl_a = 1062;
@@ -57,8 +83,7 @@ int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages)
 	g->blocks = blocks;
 	g->mlc_pages = mlc_pages;
 	g->slc_pages = slc_pages;
-	g->lbas_per_sb = SFTL_BANKS * mlc_pages * SFTL_LBAS_PER_PAGE;
-	g->total_lbas = 3906266u;
+	g->lbas_per_sb = g->banks * mlc_pages * SFTL_LBAS_PER_PAGE;
 	g->sec_lbas[0] = SFTL_LBAS_PER_PAGE;			/* base */
 	g->sec_lbas[1] = SFTL_LBAS_PER_PAGE;			/* stats */
 	g->sec_lbas[2] = sec_lbas(g->num_sb * 8);		/* SB array */
@@ -66,8 +91,11 @@ int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages)
 	g->sec_lbas[4] = sec_lbas(g->num_sb * 4);		/* read counts */
 	g->ctx_tree_vba = g->sec_lbas[0] + g->sec_lbas[1] + g->sec_lbas[2] +
 			  g->sec_lbas[3] + g->sec_lbas[4];
-	if (g->num_sb > SFTL_MAX_SB || g->blocks > SFTL_MAX_BLOCKS ||
-	    g->mlc_pages > SFTL_MAX_PAGES || g->ctx_tree_vba > SFTL_MAX_CTX_TREE_VBA)
+	/* every VBA, and the sentinel, fit below the unmapped value */
+	if (g->banks > SFTL_MAX_BANKS || (u64)g->num_sb * g->lbas_per_sb > g->unmapped ||
+	    g->num_sb > SFTL_MAX_SB || g->blocks > SFTL_MAX_BLOCKS ||
+	    g->mlc_pages > SFTL_MAX_PAGES || g->ctx_tree_vba > SFTL_MAX_CTX_TREE_VBA ||
+	    g->btoc_max > SFTL_MAX_BTOC_LBAS)
 		return -EINVAL;
 	return 0;
 }
@@ -161,7 +189,7 @@ static int vfl_scan_log(struct sftl *fs, u32 bank, struct vfl_entry *log,
 
 	*max_hdr = 0;
 	*pages_b = 0;
-	for (blk = 0; blk < 2; blk++) {
+	for (blk = 0; blk < (VFL_BLOCK_A == VFL_BLOCK_B ? 1u : 2u); blk++) {
 		u32 block = blk ? VFL_BLOCK_B : VFL_BLOCK_A;
 
 		for (k = 0; k < SFTL_SLC_PAGES; k++) {
@@ -199,7 +227,7 @@ static int vfl_scan_log(struct sftl *fs, u32 bank, struct vfl_entry *log,
 static int vfl_read_tables(struct sftl *fs, u32 bank, struct vfl_entry *log,
 			   u32 hdr_pos)
 {
-	u32 positions[SFTL_BANKS];
+	u32 positions[SFTL_MAX_BANKS];
 	u32 n;
 	u8 st;
 	int ret;
@@ -594,7 +622,7 @@ int sftl_read_btoc(struct sftl *fs, u32 sb, u32 *nb, u8 *img)
 	if (!sftl_sb_closed(fs, sb, meta))
 		return -ENOENT;
 	*nb = sftl_get16(meta + 12);
-	if (*nb != 4 && *nb != 8)
+	if (!*nb || *nb % SFTL_LBAS_PER_PAGE || *nb > SFTL_BTOC_MAX)
 		return -EIO;
 	for (i = 0; i < *nb; i += SFTL_LBAS_PER_PAGE) {
 		u32 bank, page, slot;
@@ -733,7 +761,7 @@ static int replay_sb_btoc(struct sftl *fs, struct replay_state *rs, u32 sb,
 	u64 first = fs->probe[sb].first_weave;
 	int ret;
 
-	btoc = sftl_alloc(2 * SFTL_PAGE_SIZE);
+	btoc = sftl_alloc(SFTL_MAX_BTOC_LBAS * SFTL_LBA_SIZE);
 	if (!btoc)
 		return -ENOMEM;
 	ret = sftl_read_btoc(fs, sb, &nb, btoc);
