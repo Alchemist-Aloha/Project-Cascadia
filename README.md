@@ -7,6 +7,33 @@ starts from an app on the home screen, no computer needed.
 
 ![Discord](https://img.shields.io/discord/1564063823336579072?logo=discord)
 
+> [!IMPORTANT]
+> **This fork adds the 32 GB iPad mini 1 (experimental).** Upstream
+> [rzxvx/Project-Cascadia](https://github.com/rzxvx/Project-Cascadia) supports
+> the 16 GB iPad mini 1's NAND only. This branch (`a5-32gb-nand`) extends the
+> NAND driver and iOS's flash translation layer to the 32 GB model, and has
+> installed Linux on one: it boots from the iPad's own NAND next to iOS 8.4.1,
+> and iOS keeps booting after Linux has written to the flash.
+>
+> | | 16 GB (upstream reference) | 32 GB (this fork) |
+> |---|---|---|
+> | NAND package | `040472P_HYNIX_B_`, 2 CAUs per chip enable | `040471P_SNDSK_19`, **4 CAUs per chip enable** |
+> | banks, superblocks | 4, 1055 (4096 LBAs each) | **8, 1052** (8192 LBAs each) |
+> | LBAs | 3,906,265 | **7,812,516** |
+> | unmapped VBA in the tree | `0x7fffff` | **`0xffffff`** (VBAs reach `0x837fff`) |
+> | BTOC size | 4 or 8 LBAs | **4, 8 or 12** |
+> | LwVM chunk, backup header | 16 MiB, LBA 4095 | **32 MiB, LBA 8191** |
+>
+> Checked offline on a full raw dump of a 32 GB iPad (every NAND test suite
+> passes; iOS's own context rebuilt byte for byte; iOS's LwVM validator
+> accepts the Linux volume plan), then installed on that iPad with
+> `./cascadia a5 install`. **One device, one iOS version (8.4.1): back up
+> before trying it on yours.**
+>
+> - The layout, read off the media: [devices/a5/docs/research/p105-nand-32gb.md](devices/a5/docs/research/p105-nand-32gb.md)
+> - The changes: [`a5-32gb-nand` vs upstream](https://github.com/Alchemist-Aloha/Project-Cascadia/compare/main...a5-32gb-nand)
+> - Install from this fork: `git clone -b a5-32gb-nand https://github.com/Alchemist-Aloha/Project-Cascadia.git`, then `./cascadia a5 install` as below
+
 Photos and screenshots of every device: [gallery/](gallery/README.md).
 
 ## Devices
