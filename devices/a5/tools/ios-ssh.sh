@@ -51,6 +51,10 @@ ios_cleanup() {
 
 IOS_EXTRA=()
 ios() {
+    # A full PATH first: an ssh command on a jailbroken iOS may get one without
+    # /usr/sbin and /sbin (sysctl, fsck_hfs) -- seen after a re-jailbreak with
+    # EverPwnage, "sh: sysctl: command not found".
+    [ $# -eq 0 ] || set -- "PATH=/usr/sbin:/usr/bin:/sbin:/bin:\$PATH; export PATH; $*"
     ssh -F "$ROOT/tools/mtdump/ssh_config" -o ControlMaster=auto -o ControlPath="$CM" \
         -o ControlPersist=300 -o ConnectTimeout=10 ${IOS_EXTRA[@]+"${IOS_EXTRA[@]}"} \
         "${IOS_SSH[@]}" "$@"
