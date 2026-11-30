@@ -108,7 +108,8 @@
 #define POWER_STATE_ASYNC	2
 
 #define NBUS			2
-#define NCAU			2
+#define NCAU			2	/* the supported packages */
+#define NCAU_MAX		4	/* the 32 GB package: probed read-only */
 #define BUS_CE			0		/* the one populated CE on each bus */
 #define ROW_ADDR_BYTES		4		/* program and erase, PPN 1.5 and later */
 #define FULL_ADDR_BYTES		8		/* read: byte count, column, row */
@@ -657,11 +658,13 @@ static int check_params(struct apple_ppn *p, const u8 *buf)
 	struct apple_ppn_geo *g = &p->geo;
 
 	if (memcmp(buf, "PPN Device Info", 15) ||
-	    get_unaligned_le32(buf + 0x10) != NCAU ||
+	    (get_unaligned_le32(buf + 0x10) != NCAU &&
+	     get_unaligned_le32(buf + 0x10) != NCAU_MAX) ||
 	    get_unaligned_le32(buf + 0x34) != SFTL_PAGE_SIZE + SFTL_META_PAGE) {
 		dev_err(p->dev, "unexpected device parameters: %*ph\n", 64, buf);
 		return -ENODEV;
 	}
+	g->ncau = get_unaligned_le32(buf + 0x10);
 	g->blocks = get_unaligned_le32(buf + 0x18);
 	g->mlc_pages = get_unaligned_le32(buf + 0x20);
 	g->slc_pages = get_unaligned_le32(buf + 0x24);
@@ -671,13 +674,13 @@ static int check_params(struct apple_ppn *p, const u8 *buf)
 	/* sane field widths: the row, SLC bit included, fits in 32 bits */
 	if (!g->blocks || !g->mlc_pages || !g->slc_pages ||
 	    g->blocks > BIT(g->block_bits) || g->mlc_pages > BIT(g->page_bits) ||
-	    NCAU > BIT(g->cau_bits) ||
+	    g->ncau > BIT(g->cau_bits) ||
 	    g->page_bits + g->block_bits + g->cau_bits >= 32 ||
 	    DIV_ROUND_UP(g->blocks, 8) > BBT_MAX_BYTES) {
 		dev_err(p->dev, "device parameters out of range: %*ph\n", 64, buf);
 		return -ENODEV;
 	}
-	g->reference = g->blocks == SFTL_BLOCKS && g->mlc_pages == SFTL_MLC_PAGES &&
+	g->reference = g->ncau == NCAU && g->blocks == SFTL_BLOCKS && g->mlc_pages == SFTL_MLC_PAGES &&
 		       g->slc_pages == SFTL_SLC_PAGES && g->page_bits == 8 &&
 		       g->block_bits == 11 && g->cau_bits == 4;
 	if (!g->reference)
@@ -764,7 +767,7 @@ static int ppn_bringup(struct apple_ppn *p)
 	 * spec dump 2026-11-21, nand-offline read/write/fault/LwVM tests).
 	 */
 	p->geo.supported = p->geo.reference ||
-		(!memcmp(fw, "030800P\0\0\0\0\0\0\0\0\0", 16) && p->geo.blocks == 2088 &&
+		(p->geo.ncau == NCAU && !memcmp(fw, "030800P\0\0\0\0\0\0\0\0\0", 16) && p->geo.blocks == 2088 &&
 		 p->geo.mlc_pages == 128 && p->geo.slc_pages == 64 && p->geo.page_bits == 7 &&
 		 p->geo.block_bits == 12 && p->geo.cau_bits == 1);
 	if (!p->geo.supported && allow_write) {
@@ -780,7 +783,7 @@ static int ppn_bringup(struct apple_ppn *p)
 	/* The bad-block tables are not used, but are always read here. */
 	bbt_bytes = DIV_ROUND_UP(p->geo.blocks, 8);
 	for (n = 0; n < NBUS; n++) {
-		for (c = 0; c < NCAU; c++) {
+		for (c = 0; c < p->geo.ncau; c++) {
 			ret = get_feature(&p->bus[n], FEAT_BAD_BLOCK | c << 8, buf, bbt_bytes);
 			if (ret) {
 				dev_err(p->dev, "bus %u cau %u: bad-block table: %d\n", n, c, ret);
@@ -800,6 +803,9 @@ static int read_page_once(struct apple_ppn *p, unsigned int bank, unsigned int b
 	u8 st;
 	int ret;
 
+	if (bank >= NBUS * p->geo.ncau || block >= p->geo.blocks ||
+	    page >= (slc ? p->geo.slc_pages : p->geo.mlc_pages))
+		return -EINVAL;
 	bus_soft_reset(b);
 	ce_select(b);
 	clear_events(b);

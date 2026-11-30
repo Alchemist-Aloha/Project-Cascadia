@@ -25,8 +25,9 @@
 #define DATA_PAGE	16384u
 #define META_PAGE	64u
 /* the package's geometry, read from apple_ppn at load */
-static unsigned int PAGES = 256, SLC_PAGES = 128, BLOCKS = 1064;
+static unsigned int PAGES = 256, SLC_PAGES = 128, BLOCKS = 1064, NCAUS = 2;
 static unsigned int r_pages = 256;	/* pages per block of the region: MLC, or SLC rows */
+static unsigned int r_first_pages;	/* pages read from the start of each block: r_pages, or fewer for a survey */
 static bool r_slc;
 #define ST_FAILED_READ	0xee	/* status byte written when the read itself failed */
 
@@ -40,7 +41,7 @@ static unsigned long failed;
 
 static int load_page(unsigned long idx)
 {
-	unsigned int block = r_first + idx / r_pages, page = idx % r_pages, u;
+	unsigned int block = r_first + idx / r_first_pages, page = idx % r_first_pages, u;
 	u8 st = 0;
 	int ret;
 
@@ -78,7 +79,7 @@ static ssize_t dump_read(struct file *f, char __user *buf, size_t len, loff_t *p
 		ret = -EINVAL;
 		goto out;
 	}
-	total = (unsigned long)r_count * r_pages * RAW_PAGE;
+	total = (unsigned long)r_count * r_first_pages * RAW_PAGE;
 	while (done < len && *pos < total) {
 		size_t n;
 
@@ -104,20 +105,23 @@ out:
 static ssize_t dump_write(struct file *f, const char __user *buf, size_t len, loff_t *pos)
 {
 	char tmp[64];
-	unsigned int b, c, first, n, slc = 0;
+	unsigned int b, c, first, n, slc = 0, k = 0;
 
 	if (len >= sizeof(tmp))
 		return -EINVAL;
 	if (copy_from_user(tmp, buf, len))
 		return -EFAULT;
 	tmp[len] = 0;
-	if (sscanf(tmp, "%u %u %u %u %u", &b, &c, &first, &n, &slc) < 4 || slc > 1 || b > 1 || c > 1 ||
+	/* BUS CAU FIRST N [SLC [K]]: K > 0 reads only the first K pages of each block */
+	if (sscanf(tmp, "%u %u %u %u %u %u", &b, &c, &first, &n, &slc, &k) < 4 || slc > 1 || b > 1 ||
+	    c >= NCAUS || k > (slc ? SLC_PAGES : PAGES) ||
 	    !n || first >= BLOCKS || n > BLOCKS - first)
 		return -EINVAL;
 	mutex_lock(&dump_lock);
 	vfree(statuses);
-	statuses = vzalloc(n * (slc ? SLC_PAGES : PAGES));
 	r_pages = slc ? SLC_PAGES : PAGES;
+	r_first_pages = k ? k : r_pages;
+	statuses = vzalloc(n * r_first_pages);
 	r_slc = slc;
 	r_bus = b;
 	r_cau = c;
@@ -138,8 +142,8 @@ static ssize_t st_read(struct file *f, char __user *buf, size_t len, loff_t *pos
 	if (!statuses) {
 		ret = -EINVAL;
 	} else {
-		ret = simple_read_from_buffer(buf, len, pos, statuses, r_count * r_pages);
-		if (*pos >= r_count * r_pages && failed)
+		ret = simple_read_from_buffer(buf, len, pos, statuses, r_count * r_first_pages);
+		if (*pos >= r_count * r_first_pages && failed)
 			pr_warn("ppndump: %lu pages of this region failed to read\n", failed);
 	}
 	mutex_unlock(&dump_lock);
@@ -180,8 +184,9 @@ static int __init dump_init(void)
 		PAGES = geo.mlc_pages;
 		SLC_PAGES = geo.slc_pages;
 		BLOCKS = geo.blocks;
-		pr_info("ppndump: package %s, %u blocks x %u pages per CAU\n",
-			geo.firmware, BLOCKS, PAGES);
+		NCAUS = geo.ncau;
+		pr_info("ppndump: package %s, %u CAUs x %u blocks x %u pages\n",
+			geo.firmware, NCAUS, BLOCKS, PAGES);
 	}
 	raw = kmalloc(RAW_PAGE, GFP_KERNEL);
 	data = kmalloc(DATA_PAGE, GFP_KERNEL);
