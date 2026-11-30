@@ -80,7 +80,16 @@ lwvm() {
 st_get() { sed -n "s/^$1=//p" "$S/state" 2>/dev/null | tail -1; }
 st_set() { grep -v "^$1=" "$S/state" 2>/dev/null > "$S/state.new"; echo "$1=$2" >> "$S/state.new"; mv "$S/state.new" "$S/state"; }
 
-lx() { ssh -o ConnectTimeout=5 -o BatchMode=yes "$LINUX_HOST" "$@"; }
+# ssh to Linux on the iPad as ./cascadia a5 ssh does it: ~/.ssh/cascadia when
+# there is one (the image lets in only that key; a host without it as a default
+# identity got "Permission denied" and waited forever), and build/known_hosts.
+lx_ssh() {
+    local key=()
+    [ -f "$HOME/.ssh/cascadia" ] && key=(-i "$HOME/.ssh/cascadia")
+    ssh ${key[@]+"${key[@]}"} -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+        -o UserKnownHostsFile="$ROOT/build/known_hosts" -o LogLevel=ERROR "$@"
+}
+lx() { lx_ssh -o ConnectTimeout=5 "$LINUX_HOST" "$@"; }
 in_linux() { lx true </dev/null >/dev/null 2>&1; }
 
 ios_up() {

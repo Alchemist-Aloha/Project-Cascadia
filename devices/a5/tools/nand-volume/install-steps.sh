@@ -14,7 +14,16 @@ nv_sha1() { if command -v sha1sum >/dev/null 2>&1; then sha1sum "$1"; else shasu
 nv_plan_sha() { [ -f "$NVS/plan.bin" ] && nv_sha1 "$NVS/plan.bin"; }
 nv_header_done() { [ -n "$(nv_plan_sha)" ] && [ "$(nv_st header_written)" = "$(nv_plan_sha)" ]; }
 nv_filled() { [ "$(nv_st flow)" = done-create ] && [ -n "$(nv_st filled)" ] && [ "$(nv_st filled)" = "$(nv_plan_sha)" ]; }
-lx_up() { ssh -o ConnectTimeout=4 -o BatchMode=yes root@10.55.0.2 true </dev/null >/dev/null 2>&1; }
+# ssh to Linux on the iPad as ./cascadia a5 ssh does it: ~/.ssh/cascadia when
+# there is one (the image lets in only that key; a host without it as a default
+# identity got "Permission denied" and waited forever), and build/known_hosts.
+lx_ssh() {
+    local key=()
+    [ -f "$HOME/.ssh/cascadia" ] && key=(-i "$HOME/.ssh/cascadia")
+    ssh ${key[@]+"${key[@]}"} -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+        -o UserKnownHostsFile="$ROOT/build/known_hosts" -o LogLevel=ERROR "$@"
+}
+lx_up() { lx_ssh -o ConnectTimeout=4 root@10.55.0.2 true </dev/null >/dev/null 2>&1; }
 
 # NAND or NFS, asked once.  Only "NAND1" / "NFS1" are taken: the 1 says the
 # warning was read.
@@ -117,7 +126,7 @@ nand_boot_linux() {   # [BUNDLE_DIR]
 # Linux -> iOS: with the cable in, a reboot comes back in iOS.
 nand_back_to_ios() {
     note "restarting the iPad into iOS"
-    ssh -o ConnectTimeout=5 -o BatchMode=yes root@10.55.0.2 'sync; reboot' </dev/null >/dev/null 2>&1 || true
+    lx_ssh -o ConnectTimeout=5 root@10.55.0.2 'sync; reboot' </dev/null >/dev/null 2>&1 || true
     echo "    Wait for iOS, unlock it (keep the cable in)."
     ask "iOS is up and unlocked?" || fail "run ./cascadia a5 install again when it is"
 }
