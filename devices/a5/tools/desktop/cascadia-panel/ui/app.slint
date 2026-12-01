@@ -1,0 +1,663 @@
+// Cascadia panel: the iPad's helpers (wifi, bluetooth, ios, apk, poweroff,
+// brightness) behind a Material 3 GUI, with the clock and their tty output.
+import { Button, LineEdit, Switch, Slider, Spinner, Palette } from "std-widgets.slint";
+
+// Material 3 tonal palette, baseline purple (#6750A4), dark scheme.
+export global Theme {
+    out property <color> primary: #D0BCFF;
+    out property <color> on-primary: #381E72;
+    out property <color> primary-container: #4F378B;
+    out property <color> on-primary-container: #EADDFF;
+    out property <color> secondary-container: #4A4458;
+    out property <color> on-secondary-container: #E8DEF8;
+    out property <color> surface: #141218;
+    out property <color> surface-container: #211F26;
+    out property <color> surface-container-high: #2B2930;
+    out property <color> on-surface: #E6E0E9;
+    out property <color> on-surface-variant: #CAC4D0;
+    out property <color> outline-variant: #49454F;
+    out property <color> error: #F2B8B5;
+    out property <color> term-bg: #0F0D13;      // surface-container-lowest
+    out property <color> term-fg: #E6E0E9;
+    out property <color> term-accent: #D0BCFF;
+}
+
+export struct NetRow { ssid: string, detail: string }
+export struct DevRow { addr: string, name: string }
+export struct PkgRow { name: string, desc: string }
+export struct KV { k: string, v: string }
+export struct SGroup { title: string, rows: [KV] }
+
+// 24x24 stroked icons (DejaVu has no icon glyphs).
+component Icon inherits Path {
+    in property <string> name;
+    width: 24px; height: 24px;
+    viewbox-width: 24; viewbox-height: 24;
+    fill: transparent;
+    stroke-width: 2px;
+    commands: name == "wifi" ? "M2 8.5 A15 15 0 0 1 22 8.5 M5.5 12 A10 10 0 0 1 18.5 12 M9 15.5 A5 5 0 0 1 15 15.5 M12 19 L12 19.5"
+        : name == "bluetooth" ? "M7 7 L17 17 L12 22 L12 2 L17 7 L7 17"
+        : name == "ios" ? "M7 2 L17 2 A2 2 0 0 1 19 4 L19 20 A2 2 0 0 1 17 22 L7 22 A2 2 0 0 1 5 20 L5 4 A2 2 0 0 1 7 2 Z M11 19 L13 19"
+        : name == "apk" ? "M3 7 L12 2.5 L21 7 L21 17 L12 21.5 L3 17 Z M3 7 L12 11.5 L21 7 M12 11.5 L12 21.5"
+        : name == "home" ? "M3 11 L12 3 L21 11 M5 9.5 L5 21 L19 21 L19 9.5 M10 21 L10 15 L14 15 L14 21"
+        : name == "terminal" ? "M3 4 L21 4 L21 20 L3 20 Z M7 9 L10 12 L7 15 M12 15 L17 15"
+        : name == "sensor" ? "M3.5 18 A9.5 9.5 0 1 1 20.5 18 Z M12 14 L16.5 8.5 M12 14 L12 14.5"
+        : name == "kernel" ? "M7 7 L17 7 L17 17 L7 17 Z M10 3 L10 7 M14 3 L14 7 M10 17 L10 21 M14 17 L14 21 M3 10 L7 10 M3 14 L7 14 M17 10 L21 10 M17 14 L21 14"
+        : "M12 2 L12 11 M6.3 5.7 A8.5 8.5 0 1 0 17.7 5.7";
+}
+
+component NavItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> selected;
+    callback clicked;
+    height: 72px;
+    VerticalLayout {
+        alignment: center;
+        spacing: 4px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 56px; height: 32px;
+                border-radius: 16px;
+                background: root.selected ? Theme.secondary-container : transparent;
+                animate background { duration: 150ms; }
+                Icon {
+                    name: root.icon;
+                    stroke: root.selected ? Theme.on-secondary-container : Theme.on-surface-variant;
+                }
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: 12px;
+            font-weight: root.selected ? 700 : 500;
+            color: root.selected ? Theme.on-surface : Theme.on-surface-variant;
+            horizontal-alignment: center;
+        }
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+component Card inherits Rectangle {
+    in property <string> title;
+    in property <bool> compact;
+    background: Theme.surface-container;
+    border-radius: 12px;
+    VerticalLayout {
+        padding: root.compact ? 12px : 16px;
+        spacing: root.compact ? 4px : 12px;
+        if root.title != "" : Text {
+            text: root.title;
+            font-size: 16px;
+            font-weight: 600;
+            color: Theme.on-surface;
+        }
+        @children
+    }
+}
+
+// One line of a list: headline + supporting text, tappable.
+component ListRow inherits Rectangle {
+    in property <string> headline;
+    in property <string> supporting;
+    in property <bool> selected;
+    callback clicked;
+    height: 52px;
+    border-radius: 8px;
+    background: root.selected ? Theme.secondary-container : (ta.pressed ? Theme.surface-container-high : transparent);
+    HorizontalLayout {
+        padding-left: 12px; padding-right: 12px;
+        spacing: 12px;
+        alignment: space-between;
+        Text { text: root.headline; color: Theme.on-surface; font-size: 15px; vertical-alignment: center; overflow: elide; }
+        Text { text: root.supporting; color: Theme.on-surface-variant; font-size: 12px; vertical-alignment: center; font-family: "DejaVu Sans Mono"; }
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+component Key inherits Rectangle {
+    in property <string> label;
+    in property <float> grow: 1;
+    in property <bool> accent;
+    callback pressed;
+    horizontal-stretch: root.grow;
+    min-width: 30px;
+    border-radius: 8px;
+    background: ta.pressed ? Theme.primary-container : (root.accent ? Theme.secondary-container : Theme.surface);
+    Text { text: root.label; font-size: 20px; color: Theme.on-surface; }
+    ta := TouchArea { clicked => { root.pressed(); } }
+}
+
+component Keyboard inherits Rectangle {
+    callback key(string);
+    callback backspace;
+    callback enter;
+    callback hide;
+    property <bool> shift;
+    property <bool> symbols;
+    property <[[string]]> letters: [
+        ["q","w","e","r","t","y","u","i","o","p"],
+        ["a","s","d","f","g","h","j","k","l"],
+        ["z","x","c","v","b","n","m","-","."]];
+    property <[[string]]> syms: [
+        ["1","2","3","4","5","6","7","8","9","0"],
+        ["@","#","$","%","&","*","_","+","="],
+        ["/","\\",":",";","'","\"","!","?","~"]];
+    height: 280px;
+    background: Theme.surface-container-high;
+    VerticalLayout {
+        padding: 8px;
+        spacing: 6px;
+        for row in (root.symbols ? root.syms : root.letters) : HorizontalLayout {
+            spacing: 6px;
+            for k in row : Key {
+                label: root.shift && !root.symbols ? k.to-uppercase() : k;
+                pressed => {
+                    root.key(self.label);
+                    if (root.shift) { root.shift = false; }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Key { label: root.shift ? "⇧!" : "⇧"; accent: true; grow: 1.5; pressed => { root.shift = !root.shift; } }
+            Key { label: root.symbols ? "abc" : "?123"; accent: true; grow: 1.5; pressed => { root.symbols = !root.symbols; } }
+            Key { label: "space"; grow: 5; pressed => { root.key(" "); } }
+            Key { label: "⌫"; accent: true; grow: 1.5; pressed => { root.backspace(); } }
+            Key { label: "⏎"; accent: true; grow: 1.5; pressed => { root.enter(); } }
+            Key { label: "▾"; accent: true; grow: 1; pressed => { root.hide(); } }
+        }
+    }
+}
+
+component Meter inherits Rectangle {
+    in property <float> value;   // 0..1
+    height: 8px;
+    border-radius: 4px;
+    background: Theme.secondary-container;
+    Rectangle {
+        x: 0; width: parent.width * clamp(root.value, 0, 1);
+        border-radius: 4px;
+        background: root.value > 0.9 ? Theme.error : Theme.primary;
+        animate width { duration: 300ms; }
+    }
+}
+
+component Stat inherits Card {
+    in property <string> big;
+    in property <string> detail;
+    in property <float> value;
+    horizontal-stretch: 1;
+    Text { text: root.big; font-size: 32px; font-weight: 600; color: Theme.primary; }
+    Meter { value: root.value; }
+    Text { text: root.detail; color: Theme.on-surface-variant; font-size: 13px; wrap: word-wrap; font-family: "DejaVu Sans Mono"; }
+}
+
+// Monospace log: swipe to scroll back; follows new output while scrolled to the bottom.
+component LogView inherits Flickable {
+    in property <string> text;
+    in property <length> font-size: 12px;
+    property <bool> stick: true;
+    property <length> end-y: min(0px, self.height - self.content-height);
+    vertical-stretch: 1;
+    content-width: self.width;
+    content-height: max(self.height, txt.preferred-height);
+    // `changed` misses a view created already full (the Kernel page): start at the bottom
+    init => { self.content-y = self.end-y; }
+    changed end-y => { self.content-y = self.stick ? self.end-y : max(self.content-y, self.end-y); }
+    changed content-y => { self.stick = self.content-y <= self.end-y + 4px; }
+    txt := Text {
+        width: parent.content-width;
+        height: parent.content-height;
+        text: root.text;
+        color: Theme.term-fg;
+        font-family: "DejaVu Sans Mono";
+        font-size: root.font-size;
+        wrap: word-wrap;
+        vertical-alignment: bottom;
+    }
+}
+
+component Page inherits VerticalLayout {
+    padding: 16px;
+    spacing: 16px;
+    alignment: start;
+}
+
+export component AppWindow inherits Window {
+    title: "Cascadia";
+    background: Theme.surface;
+    default-font-family: "DejaVu Sans";
+
+    // clock
+    in property <string> time;
+    in property <string> date;
+    // navigation
+    in-out property <int> page: 0;
+    // terminal
+    in property <string> term-text;
+    in property <bool> busy;
+    in property <string> busy-cmd;
+    // Wi-Fi
+    in property <[NetRow]> nets;
+    in-out property <string> ssid;
+    in-out property <string> wifi-pass;
+    // Bluetooth
+    in property <[DevRow]> devs;
+    in-out property <string> bt-target;
+    // apk
+    in property <[PkgRow]> pkgs;
+    in-out property <string> pkg;
+    // system
+    in property <float> brightness-max: 100;
+    in-out property <float> brightness;
+    in property <string> sysinfo;
+    // home
+    in property <float> cpu;
+    in property <string> cpu-detail;
+    in property <float> mem;
+    in property <string> mem-detail;
+    in property <[KV]> temps;
+    in property <string> power;
+    in property <string> uptime;
+    in property <[KV]> ssh;
+    in-out property <bool> confirm-poweroff;
+    // kernel log
+    in property <string> kern-text;
+    in-out property <bool> kern-warn-only;
+    // sensors
+    in property <[SGroup]> sensors-left;
+    in property <[SGroup]> sensors-right;
+    in-out property <float> sensor-delay: 1.0;   // seconds between readings
+    property <[float]> sensor-delays: [0.1, 0.25, 0.5, 1, 2, 5];
+    callback set-sensor-delay(float);
+
+    callback run(string);          // a whole shell command line
+    callback run-helper(string, string, [string]); // helper, subcommand, args (quoted in Rust)
+    callback stop;
+    callback clear;
+    callback append(string);           // a line of output (from the runner thread)
+    callback finished(string, string); // command, its whole output
+    callback set-brightness(float);
+    callback kb-key(string);
+    callback kb-backspace;
+    callback kb-enter;
+
+    property <bool> tif: TextInputInterface.text-input-focused;
+    // hiding moves focus off the text field, so the next tap on any field brings it back
+    property <bool> kb-visible: root.tif;
+    kb-sink := FocusScope { width: 0; height: 0; }
+    property <[string]> page-names: ["Home", "Wi-Fi", "Bluetooth", "iOS", "Packages", "System", "Terminal", "Kernel", "Sensors"];
+    property <bool> term-only: root.page == 6;
+    property <bool> no-term: root.page >= 7;   // Kernel and Sensors: the page takes the tty pane's room
+    property <length> term-h: root.kb-visible ? 200px : 330px;
+
+    init => { Palette.color-scheme = ColorScheme.dark; }
+
+    HorizontalLayout {
+        // ---- navigation rail ----
+        Rectangle {
+            width: 88px;
+            background: Theme.surface;
+            VerticalLayout {
+                padding-top: 16px;
+                spacing: 8px;
+                alignment: start;
+                Text { text: "Cascadia"; font-size: 13px; font-weight: 700; color: Theme.primary; horizontal-alignment: center; }
+                Rectangle { height: 8px; }
+                NavItem { icon: "home"; label: "Home"; selected: root.page == 0; clicked => { root.page = 0; } }
+                NavItem { icon: "wifi"; label: "Wi-Fi"; selected: root.page == 1; clicked => { root.page = 1; } }
+                NavItem { icon: "bluetooth"; label: "Bluetooth"; selected: root.page == 2; clicked => { root.page = 2; } }
+                NavItem { icon: "ios"; label: "iOS"; selected: root.page == 3; clicked => { root.page = 3; } }
+                NavItem { icon: "apk"; label: "Packages"; selected: root.page == 4; clicked => { root.page = 4; } }
+                NavItem { icon: "power"; label: "System"; selected: root.page == 5; clicked => { root.page = 5; } }
+                NavItem { icon: "terminal"; label: "Terminal"; selected: root.page == 6; clicked => { root.page = 6; } }
+                NavItem { icon: "kernel"; label: "Kernel"; selected: root.page == 7; clicked => { root.page = 7; } }
+                NavItem { icon: "sensor"; label: "Sensors"; selected: root.page == 8; clicked => { root.page = 8; root.set-sensor-delay(root.sensor-delay); } }
+            }
+        }
+
+        VerticalLayout {
+            // ---- top app bar: section and the clock ----
+            Rectangle {
+                height: 72px;
+                background: Theme.surface;
+                HorizontalLayout {
+                    padding-left: 16px; padding-right: 24px;
+                    alignment: space-between;
+                    Text { text: root.page-names[root.page]; font-size: 28px; color: Theme.on-surface; vertical-alignment: center; }
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: root.time; font-size: 28px; font-weight: 600; color: Theme.primary; horizontal-alignment: right; }
+                        Text { text: root.date; font-size: 13px; color: Theme.on-surface-variant; horizontal-alignment: right; }
+                    }
+                }
+            }
+
+            // ---- the page ----
+            Rectangle {
+                vertical-stretch: 1;
+                max-height: root.term-only ? 0px : 100000px;   // Terminal page: the tty pane takes it all
+                clip: true;
+                if root.page == 0 : Page {
+                    Card {
+                        HorizontalLayout {
+                            alignment: space-between;
+                            VerticalLayout {
+                                Text { text: root.time; font-size: 72px; font-weight: 300; color: Theme.on-surface; }
+                                Text { text: root.date; font-size: 18px; color: Theme.on-surface-variant; }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Text { text: root.power; font-size: 16px; color: Theme.on-surface; horizontal-alignment: right; }
+                                Text { text: root.uptime; font-size: 13px; color: Theme.on-surface-variant; horizontal-alignment: right; }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 16px;
+                        Stat { title: "CPU"; big: round(root.cpu * 100) + "%"; value: root.cpu; detail: root.cpu-detail; }
+                        Stat { title: "Memory"; big: round(root.mem * 100) + "%"; value: root.mem; detail: root.mem-detail; }
+                    }
+                    HorizontalLayout {
+                        spacing: 16px;
+                        Card {
+                            title: "Temperatures";
+                            horizontal-stretch: 1;
+                            for t in root.temps : HorizontalLayout {
+                                alignment: space-between;
+                                Text { text: t.k; color: Theme.on-surface-variant; }
+                                Text { text: t.v; color: Theme.on-surface; font-weight: 600; }
+                            }
+                            if root.temps.length == 0 : Text { text: "No sensors."; color: Theme.on-surface-variant; }
+                        }
+                        Card {
+                            title: "SSH sessions (" + root.ssh.length + ")";
+                            horizontal-stretch: 1;
+                            for c in root.ssh : VerticalLayout {
+                                Text { text: c.k; color: Theme.on-surface; font-weight: 600; }
+                                Text { text: c.v; color: Theme.on-surface-variant; font-size: 12px; font-family: "DejaVu Sans Mono"; overflow: elide; }
+                            }
+                            if root.ssh.length == 0 : Text { text: "Nobody is logged in."; color: Theme.on-surface-variant; }
+                        }
+                    }
+                }
+                if root.page == 1 : Page {
+                    Card {
+                        title: "Networks";
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button { text: "Scan"; primary: true; enabled: !root.busy; clicked => { root.run-helper("wifi", "scan", []); } }
+                            Button { text: "Status"; enabled: !root.busy; clicked => { root.run("wifi"); } }
+                            Button { text: "Join remembered"; enabled: !root.busy; clicked => { root.run-helper("wifi", "up", []); } }
+                            Button { text: "Disconnect"; enabled: !root.busy; clicked => { root.run-helper("wifi", "down", []); } }
+                        }
+                        VerticalLayout {
+                            for n in root.nets : ListRow {
+                                headline: n.ssid; supporting: n.detail;
+                                selected: n.ssid == root.ssid;
+                                clicked => { root.ssid = n.ssid; }
+                            }
+                        }
+                        if root.nets.length == 0 : Text { text: "Scan to list the networks in range."; color: Theme.on-surface-variant; }
+                    }
+                    Card {
+                        title: "Join";
+                        LineEdit { placeholder-text: "Network name (SSID)"; text <=> root.ssid; }
+                        LineEdit { placeholder-text: "Password (empty for open or remembered)"; input-type: password; text <=> root.wifi-pass; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button {
+                                text: "Connect"; primary: true; enabled: !root.busy && root.ssid != "";
+                                clicked => { root.run-helper("wifi", "connect", root.wifi-pass == "" ? [root.ssid] : [root.ssid, root.wifi-pass]); root.wifi-pass = ""; }
+                            }
+                            Button { text: "Forget"; enabled: !root.busy && root.ssid != ""; clicked => { root.run-helper("wifi", "forget", [root.ssid]); } }
+                            Button { text: "Auto on"; enabled: !root.busy; clicked => { root.run-helper("wifi", "auto", ["on"]); } }
+                            Button { text: "Auto off"; enabled: !root.busy; clicked => { root.run-helper("wifi", "auto", ["off"]); } }
+                        }
+                    }
+                }
+                if root.page == 2 : Page {
+                    Card {
+                        title: "Devices";
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button { text: "Scan"; primary: true; enabled: !root.busy; clicked => { root.run-helper("bluetooth", "scan", []); } }
+                            Button { text: "Status"; enabled: !root.busy; clicked => { root.run("bluetooth"); } }
+                            Button { text: "On"; enabled: !root.busy; clicked => { root.run-helper("bluetooth", "on", []); } }
+                            Button { text: "Off"; enabled: !root.busy; clicked => { root.run-helper("bluetooth", "off", []); } }
+                        }
+                        VerticalLayout {
+                            for d in root.devs : ListRow {
+                                headline: d.name; supporting: d.addr;
+                                selected: d.addr == root.bt-target;
+                                clicked => { root.bt-target = d.addr; }
+                            }
+                        }
+                        if root.devs.length == 0 : Text { text: "Put the device in pairing mode, then Scan."; color: Theme.on-surface-variant; }
+                    }
+                    Card {
+                        title: "Selected device";
+                        LineEdit { placeholder-text: "Name or address"; text <=> root.bt-target; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button { text: "Pair"; primary: true; enabled: !root.busy && root.bt-target != ""; clicked => { root.run-helper("bluetooth", "pair", [root.bt-target]); } }
+                            Button { text: "Connect"; enabled: !root.busy && root.bt-target != ""; clicked => { root.run-helper("bluetooth", "connect", [root.bt-target]); } }
+                            Button { text: "Disconnect"; enabled: !root.busy && root.bt-target != ""; clicked => { root.run-helper("bluetooth", "disconnect", [root.bt-target]); } }
+                            Button { text: "Forget"; enabled: !root.busy && root.bt-target != ""; clicked => { root.run-helper("bluetooth", "forget", [root.bt-target]); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button { text: "Start at boot"; enabled: !root.busy; clicked => { root.run-helper("bluetooth", "auto", ["on"]); } }
+                            Button { text: "Not at boot"; enabled: !root.busy; clicked => { root.run-helper("bluetooth", "auto", ["off"]); } }
+                        }
+                    }
+                }
+                if root.page == 3 : Page {
+                    Card {
+                        title: "iOS's partitions, read-only";
+                        Text {
+                            text: "System is served straight off the NAND and mounted read-only on /mnt/ios. Data is encrypted file by file and does not mount as HFS+.";
+                            wrap: word-wrap; color: Theme.on-surface-variant;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button { text: "Mount System"; primary: true; enabled: !root.busy; clicked => { root.run-helper("ios", "mount", []); } }
+                            Button { text: "Unmount"; enabled: !root.busy; clicked => { root.run-helper("ios", "umount", []); } }
+                            Button { text: "Partitions"; enabled: !root.busy; clicked => { root.run-helper("ios", "parts", []); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button { text: "Status"; enabled: !root.busy; clicked => { root.run("ios"); } }
+                            Button { text: "Catch up (scan)"; enabled: !root.busy; clicked => { root.run-helper("ios", "scan", []); } }
+                            Button { text: "List /mnt/ios"; enabled: !root.busy; clicked => { root.run("ls -la /mnt/ios"); } }
+                        }
+                    }
+                }
+                if root.page == 4 : Page {
+                    Card {
+                        title: "Packages (apk)";
+                        LineEdit { placeholder-text: "Package name or search term"; text <=> root.pkg; accepted => { root.run-helper("apk", "search", ["-v", root.pkg]); } }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button { text: "Search"; primary: true; enabled: !root.busy && root.pkg != ""; clicked => { root.run-helper("apk", "search", ["-v", root.pkg]); } }
+                            Button { text: "Install"; enabled: !root.busy && root.pkg != ""; clicked => { root.run-helper("apk", "add", [root.pkg]); } }
+                            Button { text: "Remove"; enabled: !root.busy && root.pkg != ""; clicked => { root.run-helper("apk", "del", [root.pkg]); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button { text: "Update index"; enabled: !root.busy; clicked => { root.run-helper("apk", "update", []); } }
+                            Button { text: "Upgrade all"; enabled: !root.busy; clicked => { root.run-helper("apk", "upgrade", []); } }
+                            Button { text: "Installed"; enabled: !root.busy; clicked => { root.run("apk info | sort"); } }
+                        }
+                        VerticalLayout {
+                            for p in root.pkgs : ListRow {
+                                headline: p.name; supporting: p.desc;
+                                selected: p.name == root.pkg;
+                                clicked => { root.pkg = p.name; }
+                            }
+                        }
+                    }
+                }
+                if root.page == 5 : Page {
+                    Card {
+                        title: "Brightness";
+                        Slider {
+                            minimum: 1; maximum: root.brightness-max;
+                            value <=> root.brightness;
+                            changed(v) => { root.set-brightness(v); }
+                        }
+                        Text {
+                            text: "Volume buttons: brightness (side switch one way) or volume (the other).\nPower button: backlight and touch off; press again to turn them back on.\nHome three times: close this panel.";
+                            wrap: word-wrap; color: Theme.on-surface-variant; font-size: 13px;
+                        }
+                    }
+                    Card {
+                        title: "This iPad";
+                        Text { text: root.sysinfo; color: Theme.on-surface; font-family: "DejaVu Sans Mono"; font-size: 13px; wrap: word-wrap; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button { text: "Details"; enabled: !root.busy; clicked => { root.run("uptime; free -m; df -h /; ip -br addr"); } }
+                            Button { text: "Kernel log"; enabled: !root.busy; clicked => { root.run("dmesg | tail -40"); } }
+                        }
+                    }
+                    Card {
+                        title: "Power";
+                        Text { text: "Shuts Linux down. Press and hold Power to start the iPad again: it comes up in iOS."; wrap: word-wrap; color: Theme.on-surface-variant; }
+                        HorizontalLayout {
+                            alignment: start;
+                            Button { text: "Power off…"; primary: true; clicked => { root.confirm-poweroff = true; } }
+                        }
+                    }
+                }
+                if root.page == 7 : VerticalLayout {
+                    padding: 16px;
+                    spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text { text: "The kernel's messages (/dev/kmsg), newest at the bottom."; color: Theme.on-surface-variant; vertical-alignment: center; horizontal-stretch: 1; }
+                        Switch { text: "Warnings only"; checked <=> root.kern-warn-only; }
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: Theme.term-bg;
+                        border-radius: 12px;
+                        clip: true;
+                        VerticalLayout {
+                            padding: 12px;
+                            LogView { text: root.kern-text; }
+                        }
+                    }
+                }
+                if root.page == 8 : Page {
+                    spacing: 12px;
+                    Card {
+                        compact: true;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: "Refresh"; color: Theme.on-surface; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                            for d in root.sensor-delays : Button {
+                                text: d < 1 ? round(d * 1000) + " ms" : d + " s";
+                                primary: abs(d - root.sensor-delay) < 0.001;
+                                clicked => { root.sensor-delay = d; root.set-sensor-delay(d); }
+                            }
+                        }
+                    }
+                    // two columns, filled by Rust so their heights come out even
+                    HorizontalLayout {
+                        spacing: 12px;
+                        for col in [root.sensors-left, root.sensors-right] : VerticalLayout {
+                            spacing: 12px;
+                            alignment: start;
+                            horizontal-stretch: 1;
+                            width: (parent.width - 12px) / 2;
+                            for g in col : Card {
+                                title: g.title;
+                                compact: true;
+                                for r in g.rows : HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: r.k; color: Theme.on-surface-variant; font-size: 13px; horizontal-stretch: 1; overflow: elide; }
+                                    Text { text: r.v; color: Theme.on-surface; font-size: 13px; font-weight: 600; font-family: "DejaVu Sans Mono"; }
+                                }
+                            }
+                        }
+                    }
+                    if root.sensors-left.length == 0 : Text { text: "Reading the sensors…"; color: Theme.on-surface-variant; }
+                }
+            }
+
+            // ---- tty output ----
+            Rectangle {
+                vertical-stretch: root.term-only ? 1 : 0;
+                min-height: root.term-only || root.no-term ? 0px : root.term-h;
+                max-height: root.term-only ? 100000px : root.no-term ? 0px : root.term-h;
+                clip: true;
+                background: Theme.term-bg;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if !root.term-only : Text { text: "Terminal"; color: Theme.term-accent; font-weight: 600; vertical-alignment: center; }
+                        if root.busy : Spinner { indeterminate: true; width: 20px; height: 20px; }
+                        Text { text: root.busy ? root.busy-cmd : ""; color: Theme.term-fg; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; font-family: "DejaVu Sans Mono"; font-size: 12px; }
+                        if root.busy : Button { text: "Stop"; clicked => { root.stop(); } }
+                        Button { text: "Clear"; clicked => { root.clear(); } }
+                    }
+                    LogView { text: root.term-text; font-size: root.term-only ? 14px : 12px; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle {
+                            background: Theme.surface-container-high;
+                            border-radius: 6px;
+                            horizontal-stretch: 1;
+                            cmd := LineEdit {
+                                width: parent.width;
+                                placeholder-text: "Shell command";
+                                accepted(t) => { if (t != "" && !root.busy) { root.run(t); self.text = ""; } }
+                            }
+                        }
+                        Rectangle {
+                            width: 88px;
+                            border-radius: 20px;
+                            background: root.busy || cmd.text == "" ? Theme.secondary-container : Theme.primary;
+                            Text { text: "Run"; color: root.busy || cmd.text == "" ? Theme.on-surface-variant : Theme.on-primary; font-weight: 600; }
+                            TouchArea { clicked => { if (!root.busy && cmd.text != "") { root.run(cmd.text); cmd.text = ""; } } }
+                        }
+                    }
+                }
+            }
+
+            if root.kb-visible : Keyboard {
+                key(k) => { root.kb-key(k); }
+                backspace => { root.kb-backspace(); }
+                enter => { root.kb-enter(); }
+                hide => { kb-sink.focus(); }
+            }
+        }
+    }
+
+    // ---- power-off dialog ----
+    if root.confirm-poweroff : Rectangle {
+        background: #00000066;
+        TouchArea { }
+        Rectangle {
+            width: 400px; height: 200px;
+            border-radius: 28px;
+            background: Theme.surface-container-high;
+            VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
+                Text { text: "Power off?"; font-size: 24px; color: Theme.on-surface; }
+                Text { text: "Linux shuts down and the iPad turns off."; color: Theme.on-surface-variant; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Button { text: "Cancel"; clicked => { root.confirm-poweroff = false; } }
+                    Button { text: "Power off"; primary: true; clicked => { root.confirm-poweroff = false; root.run("sync; poweroff"); } }
+                }
+            }
+        }
+    }
+}

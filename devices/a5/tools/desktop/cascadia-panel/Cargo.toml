@@ -1,0 +1,20 @@
+[package]
+name = "cascadia-panel"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# linuxkms: straight to DRM/KMS, no compositor; noseat: runs as root.
+# femtovg: GLES2 through Mesa's GBM/EGL, i.e. the SGX.
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-linuxkms-noseat", "renderer-femtovg"] }
+libc = "0.2"
+
+[build-dependencies]
+slint-build = "1.19"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"
