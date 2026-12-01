@@ -54,10 +54,12 @@ class NetconfigTest(unittest.TestCase):
             (root / "scripts").mkdir()
             (root / "scripts/add-base-packages.sh").write_text('touch "$ROOT/repaired"\n')
             for name in ("sbin/wpa_supplicant", "usr/sbin/iw", "usr/bin/fbkeyboard",
-                         "usr/lib/bluetooth/bluetoothd", "usr/bin/aplay"):
+                         "usr/lib/bluetooth/bluetoothd", "usr/bin/aplay", "sbin/mke2fs"):
                 path = tree / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch(); path.chmod(0o755)
+            (tree / "lib/firmware").mkdir(parents=True)
+            (tree / "lib/firmware/regulatory.db").write_bytes(b"db")
             config = tree / "etc/netconfig"
             config.parent.mkdir()
             audio = tree / "usr/bin/aplay"

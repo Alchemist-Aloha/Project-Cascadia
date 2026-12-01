@@ -13,7 +13,8 @@ export PATH="$MOCK/bin:$PATH" PYTHON_UNICORN=true YES=1
 
 cat > "$MOCK/bin/ssh" <<'SH'
 #!/usr/bin/env bash
-shift 5  # the two -o options and the host; ssh passes the rest to the remote shell
+# skip the options (-i KEY, -o X, ...) and the host; ssh passes the rest to the remote shell
+while [ $# -gt 0 ]; do case $1 in -[iopFlJ]) shift 2 ;; -*) shift ;; *) shift; break ;; esac; done
 case "$*" in
     true|*'p=/sys/module/apple_ppn'*) exit 0 ;;
     'cat > /tmp/'*) cat >/dev/null ;;
