@@ -126,10 +126,23 @@ bool sgx_vs_varying_attr(const struct nir_shader *vs, unsigned slot, unsigned co
  * four words from a as four F16 (a uniform vec4 an F16 program reads) */
 enum sgx_derived_kind {
    SGX_DERIVED_ADD, SGX_DERIVED_MUL, SGX_DERIVED_MIN, SGX_DERIVED_MAX, SGX_DERIVED_F16,
+   /* a uniform's condition: both words ~0 where word a passes the test op
+    * against k (neg_a: where it does not), else 0 -- a select's mask */
+   SGX_DERIVED_TEST,
+   /* the pair at word a where word k (a TEST's) is set, else the pair at b:
+    * a select of uniforms and constants, for every pixel the same */
+   SGX_DERIVED_SEL,
+};
+/* a TEST's: int(x) == k (GLSL's int() truncates), or x against F32 k */
+enum sgx_derived_test {
+   SGX_DTEST_TRUNC_EQ, SGX_DTEST_LT, SGX_DTEST_GE, SGX_DTEST_EQ, SGX_DTEST_NE, SGX_DTEST_GT,
+   SGX_DTEST_LE,
 };
 struct sgx_fs_derived {
    uint8_t kind, pair, a, b;
    bool neg_a, neg_b;
+   uint8_t op;          /* TEST: enum sgx_derived_test */
+   uint32_t k;          /* TEST: its constant; SEL: the mask's word */
 };
 #define SGX_FS_MAX_DERIVED 8
 

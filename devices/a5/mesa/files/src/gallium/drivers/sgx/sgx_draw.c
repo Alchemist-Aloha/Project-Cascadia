@@ -2318,7 +2318,26 @@ submit(struct sgx_context *ctx)
          const struct sgx_fs_derived *d = &fs->derived[k];
          uint32_t *w = sa + fs->kconst_sa + 2 * d->pair;
 
-         if (d->kind == SGX_DERIVED_F16) {
+         if (d->kind == SGX_DERIVED_TEST) {
+            float x = uif(sa[d->a]), k = uif(d->k);
+            bool t;
+
+            switch (d->op) {
+            case SGX_DTEST_TRUNC_EQ: t = truncf(x) == (float)(int32_t)d->k; break;
+            case SGX_DTEST_LT: t = x < k; break;
+            case SGX_DTEST_GE: t = x >= k; break;
+            case SGX_DTEST_EQ: t = x == k; break;
+            case SGX_DTEST_NE: t = x != k; break;
+            case SGX_DTEST_GT: t = x > k; break;
+            default: t = x <= k; break;
+            }
+            w[0] = w[1] = t != d->neg_a ? ~0u : 0;
+         } else if (d->kind == SGX_DERIVED_SEL) {
+            const uint32_t *f = sa + (sa[d->k] ? d->a : d->b);
+
+            w[0] = f[0];
+            w[1] = f[1];
+         } else if (d->kind == SGX_DERIVED_F16) {
             w[0] = _mesa_float_to_half(uif(sa[d->a])) |
                    (uint32_t)_mesa_float_to_half(uif(sa[d->a + 1])) << 16;
             w[1] = _mesa_float_to_half(uif(sa[d->a + 2])) |

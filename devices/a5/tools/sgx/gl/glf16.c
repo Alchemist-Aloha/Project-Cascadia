@@ -189,6 +189,57 @@ static void r_broadcast(const struct px *p, float o[4])
 
 static uint8_t texels[TS * TS * 4];
 
+/* FemtoVG's shapes in F16: flattened ifs (a uniform's `int(u) == k`, a
+ * varying's comparison), abs, a discard of a value worked out, a lookup
+ * with a bias (no mipmaps here: the plain texel) */
+static void r_select_uniform(const struct px *p, float o[4])
+{
+	/* int(1.5) == 1 holds, int(0.3) == 1 and int(0.9) != 0 do not */
+	for (int i = 0; i < 4; i++)
+		o[i] = p->c[i] * p->t[i] * p->c[i];
+}
+
+static void r_select_pixel(const struct px *p, float o[4])
+{
+	for (int i = 0; i < 4; i++)
+		o[i] = p->c[0] < 0.5f ? p->c[i] : p->t[i];
+}
+
+static void r_abs(const struct px *p, float o[4])
+{
+	o[0] = fabsf(p->c[0] * 2 - 1);
+	o[1] = fabsf(p->c[1] - 0.5f);
+	o[2] = p->c[2];
+	o[3] = 1;
+}
+
+static void bias_texel(const struct px *p, float t[4])
+{
+	int tx = (int)((p->uv[0] * 0.75f + 0.1f) * TS), ty = (int)((p->uv[1] * 0.75f + 0.1f) * TS);
+
+	for (int i = 0; i < 4; i++)
+		t[i] = texels[4 * (ty * TS + tx) + i] / 255.0f;
+}
+
+static void r_bias(const struct px *p, float o[4])
+{
+	float t[4];
+
+	bias_texel(p, t);
+	for (int i = 0; i < 4; i++)
+		o[i] = p->c[i] * t[i];
+}
+
+static void r_discard_made(const struct px *p, float o[4])
+{
+	float a = fminf(1, (1 - fabsf(p->c[0] * 2 - 1)) * 2) * p->c[1];
+
+	for (int i = 0; i < 4; i++)
+		o[i] = a < 0.4f ? 0 : p->c[i] * a;
+}
+
+static uint8_t texels[TS * TS * 4];
+
 /* (M46) the texel at the coordinates (v_uv2: uv * 0.75 + 0.1, a varying
  * of their own -- the linker merges one equal to the colour's x and y)
  * clamped as PPSSPP's TClampST does */
@@ -275,6 +326,10 @@ static const struct test {
 	const char *name, *body;
 	ref_fn ref;
 	const char *vs, *fs;    /* (whole shaders instead of body) */
+	/* blended premultiplied (one, one less source alpha) over the cleared
+	 * target -- the colour as it is; a discard there a colour of 0, so an
+	 * F16 program's (FemtoVG's draws) */
+	int premul;
 } tests[] = {
 	{ "plain", "gl_FragColor = v_color0 * texture2D(tex, v_texcoord);", r_plain },
 	{ "doubled", "vec4 v = v_color0 * texture2D(tex, v_texcoord);\n"
@@ -335,6 +390,24 @@ static const struct test {
 	               "v.rgb = clamp(v.rgb * 2.0, 0.0, 1.0);\n"
 	               "float f = clamp(v_fogdepth, 0.0, 1.0);\n"
 	               "gl_FragColor = mix(vec4(u_fogcolor, v.a), v, f);", r_clamp_fog },
+	{ "select-uniform", "vec4 t = texture2D(tex, v_texcoord);\n"
+	                    "vec4 a = int(u_k.z) == 1 ? v_color0 * t : t;\n"
+	                    "vec4 b = int(u_k.x) == 1 ? t : v_color0;\n"
+	                    "float s = int(u_k.w) != 0 ? 0.25 : 1.0;\n"
+	                    "gl_FragColor = a * b * s;", r_select_uniform },
+	/* (u_k.y 0.6, u_k.z 1.5: u_k, then v_color0 -- the uniform case's) */
+	{ "select-ucmp", "vec4 c = u_k.y < 0.5 ? vec4(0.25) : u_k;\n"
+	                 "vec4 d = 1.0 < u_k.z ? v_color0 : vec4(0.0);\n"
+	                 "gl_FragColor = c * d;", r_uniform },
+	{ "select-pixel", "vec4 t = texture2D(tex, v_texcoord);\n"
+	                  "gl_FragColor = v_color0.x < 0.5 ? v_color0 : t;", r_select_pixel },
+	{ "abs", "gl_FragColor = vec4(abs(v_color0.x * 2.0 - 1.0), abs(v_color0.y - 0.5), v_color0.z, 1.0);",
+	  r_abs },
+	{ "discard-made", "float a = min(1.0, (1.0 - abs(v_color0.x * 2.0 - 1.0)) * 2.0) * v_color0.y;\n"
+	                  "if (a < 0.4) discard;\n"
+	                  "gl_FragColor = v_color0 * a;", r_discard_made, NULL, NULL, 1 },
+	/* (v_uv2: v_texcoord would be merged into the colour's x and y) */
+	{ "bias", "gl_FragColor = v_color0 * texture2D(tex, v_uv2, -0.5);", r_bias },
 	{ "ppsspp-stencil", NULL, r_pstencil, VS_PPSSPP, FS_PPSSPP_HEAD
 	  "void main() {\n"
 	  "  vec4 s = vec4(v_color1, 0.0);\n"
@@ -511,7 +584,12 @@ int main(int argc, char **argv)
 		build(T);
 		glClearColor(0, 0, 0, 0);
 		glClear(GL_COLOR_BUFFER_BIT);
+		if (T->premul) {
+			glEnable(GL_BLEND);
+			glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+		}
 		glDrawArrays(GL_TRIANGLES, 0, 6);
+		glDisable(GL_BLEND);
 		glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
 		for (int y = 0; y < H; y++)
 			for (int x = 0; x < W; x++) {

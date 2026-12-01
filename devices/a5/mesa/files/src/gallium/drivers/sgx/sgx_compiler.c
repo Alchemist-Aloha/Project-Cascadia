@@ -4173,14 +4173,23 @@ lower_texclamp_free(nir_shader *s, unsigned units)
 /* (M46) whether k's blending leaves the target as it is where the source
  * colour is 0, on the channels written: an add or a reverse subtract onto
  * the destination times one (0 times any source factor is 0) -- PPSSPP's
- * blend-colour additions (God of War's GLSL19: src * const + dst) */
+ * blend-colour additions (God of War's GLSL19: src * const + dst).  One
+ * less the source's alpha or colour is one there too (the whole colour
+ * 0, alpha with it): premultiplied blending, FemtoVG's every draw */
+static bool
+dst_one_for_zero(unsigned factor)
+{
+   return factor == PIPE_BLENDFACTOR_ONE || factor == PIPE_BLENDFACTOR_INV_SRC_ALPHA ||
+          factor == PIPE_BLENDFACTOR_INV_SRC_COLOR;
+}
+
 static bool
 blend_keeps_dst_for_zero(const struct sgx_blend_key *k)
 {
    bool rgb = (k->rgb_func == PIPE_BLEND_ADD || k->rgb_func == PIPE_BLEND_REVERSE_SUBTRACT) &&
-              k->rgb_dst == PIPE_BLENDFACTOR_ONE;
+              dst_one_for_zero(k->rgb_dst);
    bool a = (k->alpha_func == PIPE_BLEND_ADD || k->alpha_func == PIPE_BLEND_REVERSE_SUBTRACT) &&
-            k->alpha_dst == PIPE_BLENDFACTOR_ONE;
+            dst_one_for_zero(k->alpha_dst);
 
    return k->enable && !k->logicop && (rgb || !(k->colormask & 7)) && (a || !(k->colormask & 8));
 }
@@ -5038,7 +5047,16 @@ struct f16g {
     * of a texel, and of no varying but the colour's own (colour_inputs: a
     * texture coordinate keeps F32's precision, or the program is not F16) */
    bool chain;
+   bool cond;                           /* a kill's or a select's condition being made */
    unsigned colour_inputs;
+   /* the masks f16_cond made, by condition: a select's and a kill's taken
+    * once */
+   struct {
+      nir_def *def;
+      uint8_t comp;
+      struct usse_reg m;
+   } conds[4];
+   unsigned nconds;
 };
 
 /* src2's swizzles, Vita3K's table (usse-dis.py's VEC4_STD) but its last,
@@ -5101,17 +5119,18 @@ f16_pool(struct comp *c, const uint16_t h[4])
  * words before it (sgx_fs_derived): its first word, or -1 when the pool is
  * full.  SGX_NO_DERIVED=1: none, the program works them out. */
 static int
-f16_derived(struct comp *c, unsigned kind, unsigned a, bool neg_a, unsigned b, bool neg_b)
+f16_derived_x(struct comp *c, struct sgx_fs_derived d)
 {
    unsigned k = c->nkconst;
 
    if (getenv("SGX_NO_DERIVED"))
       return -1;
    for (unsigned i = 0; i < c->nderived; i++) {
-      const struct sgx_fs_derived *d = &c->derived[i];
+      const struct sgx_fs_derived *e = &c->derived[i];
 
-      if (d->kind == kind && d->a == a && d->b == b && d->neg_a == neg_a && d->neg_b == neg_b)
-         return c->kconst_sa + 2 * d->pair;
+      if (e->kind == d.kind && e->a == d.a && e->b == d.b && e->neg_a == d.neg_a &&
+          e->neg_b == d.neg_b && e->op == d.op && e->k == d.k)
+         return c->kconst_sa + 2 * e->pair;
    }
    if (k == SGX_FS_MAX_KCONST || c->kconst_sa + 2 * (k + 1) > 128 ||
        c->nderived == SGX_FS_MAX_DERIVED)
@@ -5119,8 +5138,16 @@ f16_derived(struct comp *c, unsigned kind, unsigned a, bool neg_a, unsigned b, b
    c->kconst[2 * k] = c->kconst[2 * k + 1] = 0;
    c->kconst_derived |= 1u << k;
    c->nkconst++;
-   c->derived[c->nderived++] = (struct sgx_fs_derived){ kind, k, a, b, neg_a, neg_b };
+   d.pair = k;
+   c->derived[c->nderived++] = d;
    return c->kconst_sa + 2 * k;
+}
+
+static int
+f16_derived(struct comp *c, unsigned kind, unsigned a, bool neg_a, unsigned b, bool neg_b)
+{
+   return f16_derived_x(c, (struct sgx_fs_derived){ .kind = kind, .a = a, .b = b,
+                                                    .neg_a = neg_a, .neg_b = neg_b });
 }
 
 /* whether sa word w is a uniform's, or the first of a pair the draw works
@@ -5134,7 +5161,7 @@ f16_derivable(const struct comp *c, struct usse_reg r)
       return true;
    for (unsigned i = 0; i < c->nderived; i++)
       if (r.num == c->kconst_sa + 2 * c->derived[i].pair &&
-          c->derived[i].kind != SGX_DERIVED_F16)
+          c->derived[i].kind <= SGX_DERIVED_MAX)
          return true;
    return false;
 }
@@ -5257,6 +5284,34 @@ f16_sw2_of(const struct f16o *o, unsigned mask)
 
 static bool f16_operand_x(struct f16g *g, const nir_scalar *s, const uint8_t *csel,
                           unsigned mask, struct f16o *o, bool into);
+static bool f16_cond(struct f16g *g, nir_scalar s, struct usse_reg *out, unsigned depth);
+static int f16_cond_derived(struct f16g *g, nir_scalar s);
+
+/* o's lanes in mask as a pair of sa, in place: o's own (a uniform's, the
+ * pool's), or its constants of src1's swizzle put in the pool -- its first
+ * word, or -1 */
+static int
+f16_sa_pair(struct f16g *g, const struct f16o *o, unsigned mask)
+{
+   static const float sel[] = { [F16_SEL_0] = 0.0f, [F16_SEL_1] = 1.0f, [F16_SEL_2] = 2.0f,
+                                [F16_SEL_H] = 0.5f };
+   uint16_t h[4] = { 0 };
+   bool consts = true, ident = true;
+
+   if (o->neg)
+      return -1;
+   u_foreach_bit(i, mask) {
+      consts &= o->sw[i] >= F16_SEL_0 && o->sw[i] <= F16_SEL_H;
+      ident &= o->sw[i] == i;
+   }
+   if (ident && o->reg.bank == USSE_SA)
+      return o->reg.num;
+   if (!consts)
+      return -1;
+   u_foreach_bit(i, mask)
+      h[i] = _mesa_float_to_half(sel[o->sw[i]]);
+   return f16_pool(g->c, h);
+}
 
 static bool
 f16_operand(struct f16g *g, const nir_scalar *s, const uint8_t *csel, unsigned mask,
@@ -5336,7 +5391,8 @@ static bool
 f16_alu_ok(nir_op op)
 {
    return op == nir_op_fmul || op == nir_op_fadd || op == nir_op_fsub || op == nir_op_fmin ||
-          op == nir_op_fmax || op == nir_op_ffma || op == nir_op_fsat || op == nir_op_fneg;
+          op == nir_op_fmax || op == nir_op_ffma || op == nir_op_fsat || op == nir_op_fneg ||
+          op == nir_op_fabs || op == nir_op_bcsel || op == nir_op_b32csel;
 }
 
 /* what works a lane out, for grouping lanes: an operation, or -1 for a
@@ -5451,7 +5507,7 @@ f16_into(struct f16g *g, const nir_scalar *s, const uint8_t *csel, unsigned mask
          unsigned t = pair;
 
          uint8_t cb[4];
-         bool promoted = false;
+         bool promoted = false, paired = false;
 
          u_foreach_bit(j, group) {
             a[j] = nir_scalar_chase_alu_src(l[j].s, 0);
@@ -5500,8 +5556,38 @@ f16_into(struct f16g *g, const nir_scalar *s, const uint8_t *csel, unsigned mask
          }
          if (key == nir_op_ffma)
             t = f16_temp(g);
-         if (!f16_operand(g, a, NULL, group, &oa) ||
-             !f16_operand(g, b, promoted ? cb : NULL, group, &ob))
+         /* (one value, in a lane or broadcast to the group's, whose
+          * operands are each the same operation, not made yet: the two
+          * worked out side by side, in two lanes of a pair of their own --
+          * the scissor's axes, fmin(x, z) * fmin(y, w), 7 instructions -> 4.
+          * SGX_F16_NO_PAIR=1: each on its own) */
+         bool one = true;
+
+         u_foreach_bit(j, group)
+            one &= l[j].s.def == l[i].s.def && l[j].s.comp == l[i].s.comp;
+         if (!promoted && key != nir_op_ffma && one && !getenv("SGX_F16_NO_PAIR")) {
+            unsigned i0 = i, j0 = i ^ 1;
+            struct f16leaf la = f16_leaf(g, a[i0]), lb = f16_leaf(g, b[i0]);
+
+            if (la.kind == F16K_ALU && lb.kind == F16K_ALU && la.op == lb.op &&
+                la.op != nir_op_fneg && f16_alu_ok(la.op) &&
+                (la.s.def != lb.s.def || la.s.comp != lb.s.comp)) {
+               nir_scalar both[4];
+               unsigned tp = f16_temp(g);
+
+               both[i0] = a[i0];
+               both[j0] = b[i0];
+               if (!f16_into(g, both, NULL, 1u << i0 | 1u << j0, tp))
+                  return false;
+               oa.reg = ob.reg = f16_reg(g, tp);
+               oa.neg = ob.neg = false;
+               memset(oa.sw, i0, 4);
+               memset(ob.sw, j0, 4);
+               paired = true;
+            }
+         }
+         if (!paired && (!f16_operand(g, a, NULL, group, &oa) ||
+                         !f16_operand(g, b, promoted ? cb : NULL, group, &ob)))
             return false;
          if (key == nir_op_fsub)
             ob.neg = !ob.neg;
@@ -5530,6 +5616,112 @@ f16_into(struct f16g *g, const nir_scalar *s, const uint8_t *csel, unsigned mask
              !f16_emit(g, USSE_NMAD_MAX, pair, group, zero, oa) ||
              !f16_emit(g, USSE_NMAD_MIN, pair, group, one, self))
             return false;
+      } else if (key == nir_op_fabs) {
+         /* |a| as max(a, -a) */
+         nir_scalar a[4];
+         struct f16o oa, na;
+
+         u_foreach_bit(j, group)
+            a[j] = nir_scalar_chase_alu_src(l[j].s, 0);
+         if (!f16_operand(g, a, NULL, group, &oa))
+            return false;
+         na = oa;
+         na.neg = !na.neg;
+         if (!f16_emit(g, USSE_NMAD_MAX, pair, group, oa, na))
+            return false;
+      } else if (key == nir_op_bcsel || key == nir_op_b32csel) {
+         /* a flattened if (FemtoVG's `texType == 1`): m ? a : b a register
+          * (two lanes) at a time, m the condition's VTSTMSK mask (f16_cond),
+          * a and b read where they are when a pair as it is, the result
+          * into pair's register when the lanes are its two, else through a
+          * pair of its own; the lanes with another condition left for the
+          * next round */
+         nir_scalar cnd = nir_scalar_chase_movs(nir_scalar_chase_alu_src(l[i].s, 0));
+         nir_scalar a[4], b[4];
+         struct f16o o[2], sel = { .neg = false };
+         struct usse_reg m;
+         unsigned via = 0;
+         int t = -1;
+
+         u_foreach_bit(j, group) {
+            nir_scalar cj = nir_scalar_chase_movs(nir_scalar_chase_alu_src(l[j].s, 0));
+
+            if (cj.def != cnd.def || cj.comp != cnd.comp) {
+               group &= ~(1u << j);
+               todo |= 1u << j;
+               continue;
+            }
+            a[j] = nir_scalar_chase_alu_src(l[j].s, 1);
+            b[j] = nir_scalar_chase_alu_src(l[j].s, 2);
+         }
+         for (unsigned k = 0; k < 2; k++)
+            if (!f16_operand(g, k ? b : a, NULL, group, &o[k]))
+               return false;
+         /* (a uniform's condition between uniforms and constants: the
+          * draw's select, moved in -- FemtoVG's innerCol or 1) */
+         {
+            int mw = f16_cond_derived(g, cnd), pw[2] = { -1, -1 }, w;
+
+            for (unsigned k = 0; k < 2 && mw >= 0; k++)
+               pw[k] = f16_sa_pair(g, &o[k], group);
+            if (pw[0] >= 0 && pw[1] >= 0 &&
+                (w = f16_derived_x(g->c, (struct sgx_fs_derived){
+                    .kind = SGX_DERIVED_SEL, .a = pw[0], .b = pw[1], .k = mw })) >= 0) {
+               sel.reg = usse_reg(USSE_SA, w);
+               memcpy(sel.sw, f16_xyzw, 4);
+               if (!f16_move(g, &sel, group, pair))
+                  return false;
+               u_foreach_bit(j, group)
+                  f16_remember(g, l[j].s, pair, j);
+               continue;
+            }
+         }
+         for (unsigned k = 0; k < 2; k++) {
+            if (o[k].neg || memcmp(o[k].sw, f16_xyzw, 4)) {
+               unsigned q = f16_temp(g);
+
+               if (!f16_move(g, &o[k], group, q))
+                  return false;
+               o[k].reg = f16_reg(g, q);
+               memcpy(o[k].sw, f16_xyzw, 4);
+               o[k].neg = false;
+            }
+         }
+         if (!f16_cond(g, cnd, &m, 0))
+            return false;
+         for (unsigned r = 0; r < 2; r++) {
+            struct usse_reg ra = o[0].reg, rb = o[1].reg, d = treg(g->c, 2 * pair + r);
+
+            if (!(group >> 2 * r & 3))
+               continue;
+            uint64_t w;
+
+            ra.num += r;
+            rb.num += r;
+            /* (the VBWs' b read after d is written: not in d) */
+            if ((group >> 2 * r & 3) != 3 ||
+                (rb.bank == d.bank && rb.num == d.num && !usse_imovc(&w, USSE_TEST_NE0, d, m, ra, rb))) {
+               if (t < 0)
+                  t = f16_temp(g);
+               d = treg(g->c, 2 * t + r);
+               via |= group & 3u << 2 * r;
+            }
+            /* (one VMOV of the register's two lanes as an integer: m ? a :
+             * b; else the three VBWs -- a register past 63) */
+            if (usse_imovc(&w, USSE_TEST_NE0, d, m, ra, rb)) {
+               emit(g->c, w);
+               continue;
+            }
+            emit(g->c, usse_vbw(USSE_VBW_XOR, d, ra, rb, false));
+            emit(g->c, usse_vbw(USSE_VBW_AND, d, d, m, false));
+            emit(g->c, usse_vbw(USSE_VBW_XOR, d, d, rb, false));
+         }
+         if (via) {
+            sel.reg = f16_reg(g, t);
+            memcpy(sel.sw, f16_xyzw, 4);
+            if (!f16_move(g, &sel, via, pair))
+               return false;
+         }
       } else {
          /* values as they are (leaves, negated ones, constants): moved, the
           * lanes one operand can hold together (else f16_operand would
@@ -5666,10 +5858,13 @@ f16_lookup_ok(const struct comp *c, const nir_tex_instr *tex)
 {
    int coord = nir_tex_instr_src_index(tex, nir_tex_src_coord);
 
+   /* (a constant bias besides: FemtoVG's half a level, texture2D(t, c, -0.5)) */
    for (unsigned i = 0; i < tex->num_srcs; i++)
-      if (tex->src[i].src_type != nir_tex_src_coord)
+      if (tex->src[i].src_type != nir_tex_src_coord &&
+          (tex->src[i].src_type != nir_tex_src_bias || !nir_src_is_const(tex->src[i].src)))
          return false;
-   return tex->op == nir_texop_tex && tex->sampler_dim == GLSL_SAMPLER_DIM_2D &&
+   return (tex->op == nir_texop_tex || tex->op == nir_texop_txb) &&
+          tex->sampler_dim == GLSL_SAMPLER_DIM_2D &&
           !tex->is_shadow && !tex->is_array && coord >= 0 &&
           tex->src[coord].src.ssa->num_components == 2 && tex->texture_index < MAX_UNITS &&
           c->slot_of_unit[tex->texture_index] >= 0 &&
@@ -5882,7 +6077,10 @@ f16_coord(struct f16g *g, nir_scalar s, const struct usse_reg *dest, struct usse
                f32op |= f16_f32_able(c, nir_scalar_chase_alu_src(s, i), 0);
       }
       if (!f32op) {
-         if (!f16_has_texel(c, s, 0) || (f16_tree_inputs(c, s, 0) & ~g->colour_inputs))
+         /* (a condition: any value of the colour's own varyings, compared as
+          * the colour has it -- FemtoVG's strokeAlpha < strokeThr) */
+         if ((!g->cond && !f16_has_texel(c, s, 0)) ||
+             (f16_tree_inputs(c, s, 0) & ~g->colour_inputs))
             return false;
          for (unsigned k = 0; k < g->nf32made; k++)
             if (g->f32made[k].def == s.def && g->f32made[k].comp == s.comp) {
@@ -6032,11 +6230,154 @@ have:
    return true;
 }
 
-/* (M50) a kill's condition -- lower_discard_to_zero's: flt, fge, feq, fneu
- * of F32 values (f16_coord's, in a chain), ior, iand and inot of such -- as
- * VTSTMSK's mask, ~0 where it holds: *out, a register of a pair of its own */
+static bool f16_cond_x(struct f16g *g, nir_scalar s, struct usse_reg *out, unsigned depth);
+
+/* a uniform's sa word: a load_uniform at a constant offset, or -1 */
+static int
+f16_uniform_word(const struct comp *c, nir_scalar s)
+{
+   nir_intrinsic_instr *in;
+   unsigned at;
+
+   s = nir_scalar_chase_movs(s);
+   if (!nir_scalar_is_intrinsic(s))
+      return -1;
+   in = nir_def_as_intrinsic(s.def);
+   if (in->intrinsic != nir_intrinsic_load_uniform || !nir_src_is_const(in->src[0]))
+      return -1;
+   at = (nir_intrinsic_base(in) + nir_src_as_uint(in->src[0])) * 4 + s.comp;
+   return at < c->sa_uniforms ? (int)at : -1;
+}
+
+/* A condition of a uniform alone -- int(u) == k, int(u) != k, u against
+ * a constant, inot of those -- as a mask the draw works out
+ * (SGX_DERIVED_TEST): its sa word, or -1.  FemtoVG's texType and
+ * glyphTextureType: a test for every pixel, three instructions, gone */
+static int
+f16_cond_derived(struct f16g *g, nir_scalar s)
+{
+   static const uint8_t ops[] = {
+      [nir_op_flt32] = SGX_DTEST_LT, [nir_op_fge32] = SGX_DTEST_GE,
+      [nir_op_feq32] = SGX_DTEST_EQ, [nir_op_fneu32] = SGX_DTEST_NE,
+   };
+   static const uint8_t swapped[] = {
+      [SGX_DTEST_LT] = SGX_DTEST_GT, [SGX_DTEST_GE] = SGX_DTEST_LE,
+      [SGX_DTEST_EQ] = SGX_DTEST_EQ, [SGX_DTEST_NE] = SGX_DTEST_NE,
+   };
+   struct sgx_fs_derived d = { .kind = SGX_DERIVED_TEST };
+   nir_scalar x, k, t;
+   int w;
+   nir_op op;
+
+   s = nir_scalar_chase_movs(s);
+   if (!nir_scalar_is_alu(s))
+      return -1;
+   op = nir_scalar_alu_op(s);
+   if (op == nir_op_inot) {
+      s = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 0));
+      if (!nir_scalar_is_alu(s))
+         return -1;
+      op = nir_scalar_alu_op(s);
+      d.neg_a = true;
+   }
+   if (op != nir_op_ieq32 && op != nir_op_ine32 && op != nir_op_flt32 && op != nir_op_fge32 &&
+       op != nir_op_feq32 && op != nir_op_fneu32)
+      return -1;
+   x = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 0));
+   k = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 1));
+   if (op == nir_op_ieq32 || op == nir_op_ine32) {
+      if (nir_scalar_is_const(x)) {
+         t = x;
+         x = k;
+         k = t;
+      }
+      if (!nir_scalar_is_const(k) || !nir_scalar_is_alu(x) || nir_scalar_alu_op(x) != nir_op_f2i32)
+         return -1;
+      x = nir_scalar_chase_alu_src(x, 0);
+      d.op = SGX_DTEST_TRUNC_EQ;
+      d.k = (uint32_t)nir_scalar_as_int(k);
+      d.neg_a ^= op == nir_op_ine32;
+   } else {
+      d.op = ops[op];
+      if (nir_scalar_is_const(x)) {
+         t = x;
+         x = k;
+         k = t;
+         d.op = swapped[d.op];
+      }
+      if (!nir_scalar_is_const(k))
+         return -1;
+      d.k = (uint32_t)nir_scalar_as_uint(k);
+   }
+   if ((w = f16_uniform_word(g->c, x)) < 0)
+      return -1;
+   d.a = w;
+   return f16_derived_x(g->c, d);
+}
+
+/* f16_cond_x's mask, made once for each condition (a uniform's: the
+ * draw's, moved to a register -- VMOV reads none of sa) */
 static bool
 f16_cond(struct f16g *g, nir_scalar s, struct usse_reg *out, unsigned depth)
+{
+   bool cond = g->cond, ok;
+
+   s = nir_scalar_chase_movs(s);
+   for (unsigned k = 0; k < g->nconds; k++)
+      if (g->conds[k].def == s.def && g->conds[k].comp == s.comp) {
+         *out = g->conds[k].m;
+         return true;
+      }
+   {
+      int w = f16_cond_derived(g, s);
+
+      if (w >= 0) {
+         *out = f16_reg(g, f16_temp(g));
+         emit(g->c, usse_vbw(USSE_VBW_AND, *out, usse_reg(USSE_SA, w), USSE_ALL_ONES, false));
+         ok = true;
+      } else {
+         g->cond = true;
+         ok = f16_cond_x(g, s, out, depth);
+         g->cond = cond;
+      }
+   }
+   if (!ok)
+      return false;
+   if (g->nconds < ARRAY_SIZE(g->conds)) {
+      g->conds[g->nconds].def = s.def;
+      g->conds[g->nconds].comp = s.comp;
+      g->conds[g->nconds++].m = *out;
+   }
+   return true;
+}
+
+/* VTSTMSK's mask of the F32 value a against the constant bits: *out */
+static bool
+f16_cmp_const(struct f16g *g, struct usse_reg a, uint32_t bits, enum usse_cmp cmp,
+              struct usse_reg *out)
+{
+   struct comp *c = g->c;
+   struct usse_reg b;
+   unsigned p;
+
+   if (!(bits & 0x7fffffffu))
+      b = USSE_ZERO;
+   else if (!f16_f32_const(c, bits, a.num & 1, &b))
+      return false;
+   p = f16_temp(g);
+   emit(c, usse_vtstmsk_f32(f16_reg(g, p), a, b, cmp));
+   *out = treg(c, 2 * p + (a.num & 1));
+   return true;
+}
+
+/* (M50) a kill's condition -- lower_discard_to_zero's: flt, fge, feq, fneu
+ * of F32 values (f16_coord's, in a chain), ior, iand and inot of such -- as
+ * VTSTMSK's mask, ~0 where it holds: *out, a register of a pair of its own.
+ * Also a select's, and ieq, ine of f2i32(x) and a constant k (GLSL's
+ * `int(u) == k`): trunc(x) == k as x within [k, k + 1), (-1, 1) or
+ * (k - 1, k] */
+static bool
+f16_cond_x(struct f16g *g, nir_scalar s, struct usse_reg *out, unsigned depth)
 {
    static const enum usse_cmp swapped[] = { USSE_CMP_GT, USSE_CMP_GE, USSE_CMP_EQ, USSE_CMP_NE,
                                             USSE_CMP_LE, USSE_CMP_LT };
@@ -6069,6 +6410,35 @@ f16_cond(struct f16g *g, nir_scalar s, struct usse_reg *out, unsigned depth)
       emit(c, usse_vbw(USSE_VBW_XOR, *out, a, USSE_ALL_ONES, false));
       return true;
    }
+   if (op == nir_op_ieq32 || op == nir_op_ine32) {
+      struct usse_reg lo, hi;
+      float k;
+
+      sa = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 0));
+      sb = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 1));
+      if (nir_scalar_is_const(sa)) {
+         t = sa;
+         sa = sb;
+         sb = t;
+      }
+      if (!nir_scalar_is_const(sb) || !nir_scalar_is_alu(sa) ||
+          nir_scalar_alu_op(sa) != nir_op_f2i32)
+         return false;
+      k = (float)nir_scalar_as_int(sb);
+      g->chain = true;
+      ok = f16_coord(g, nir_scalar_chase_alu_src(sa, 0), NULL, &a);
+      g->chain = chain;
+      if (!ok ||
+          !f16_cmp_const(g, a, fui(k > 0 ? k : k - 1), k > 0 ? USSE_CMP_GE : USSE_CMP_GT, &lo) ||
+          !f16_cmp_const(g, a, fui(k < 0 ? k : k + 1), k < 0 ? USSE_CMP_LE : USSE_CMP_LT, &hi))
+         return false;
+      p = f16_temp(g);
+      *out = f16_reg(g, p);
+      emit(c, usse_vbw(USSE_VBW_AND, *out, lo, hi, false));
+      if (op == nir_op_ine32)
+         emit(c, usse_vbw(USSE_VBW_XOR, *out, *out, USSE_ALL_ONES, false));
+      return true;
+   }
    switch (op) {
    case nir_op_flt32: cmp = USSE_CMP_LT; break;
    case nir_op_fge32: cmp = USSE_CMP_GE; break;
@@ -6092,14 +6462,9 @@ f16_cond(struct f16g *g, nir_scalar s, struct usse_reg *out, unsigned depth)
    g->chain = chain;
    if (!ok)
       return false;
-   if (nir_scalar_is_const(sb)) {
-      uint32_t bits = (uint32_t)nir_scalar_as_uint(sb);
-
-      if (!(bits & 0x7fffffffu))
-         b = USSE_ZERO;
-      else if (!f16_f32_const(c, bits, a.num & 1, &b))
-         return false;
-   } else {
+   if (nir_scalar_is_const(sb))
+      return f16_cmp_const(g, a, (uint32_t)nir_scalar_as_uint(sb), cmp, out);
+   {
       g->chain = true;
       ok = f16_coord(g, sb, NULL, &b);
       g->chain = chain;
@@ -6285,6 +6650,7 @@ f16_colour(struct comp *c, nir_function_impl *impl)
          g.f32_spare = -1;
          g.nf32made = 0;
          g.npacked = 0;
+         g.nconds = 0;
       }
       tp = pass ? m++ : n++;
       cp = f16_temp(&g);
@@ -6298,9 +6664,22 @@ f16_colour(struct comp *c, nir_function_impl *impl)
          }
       }
       g.chain = false;
-      emit(c, usse_smp2d(USSE_SMP_F16, USSE_SMP_COORD_F32, f16_reg(&g, tp), treg(c, 2 * cp),
-                         usse_reg(USSE_SA, c->sampler_sa + 4 * c->slot_of_unit[tex->texture_index]),
-                         USSE_SMP_NONE, treg(c, 0)));
+      {
+         int bi = nir_tex_instr_src_index(tex, nir_tex_src_bias);
+         struct usse_reg lod = treg(c, 0), k;
+
+         /* (the bias an F32 register: the coordinates' pair's spare half
+          * is not one -- a temporary's) */
+         if (bi >= 0) {
+            if (!f16_f32_const(c, nir_src_as_uint(tex->src[bi].src), 0, &k))
+               goto fail;
+            lod = f16_f32_temp(&g);
+            emit(c, usse_fmov(lod, k));
+         }
+         emit(c, usse_smp2d(USSE_SMP_F16, USSE_SMP_COORD_F32, f16_reg(&g, tp), treg(c, 2 * cp),
+                            usse_reg(USSE_SA, c->sampler_sa + 4 * c->slot_of_unit[tex->texture_index]),
+                            bi >= 0 ? USSE_SMP_BIAS : USSE_SMP_NONE, lod));
+      }
       emit(c, USSE_WDF0);
       /* (0..1: the texture's state word 3 bit 31, as the PDS's F16 lookups
        * have it (smp_norm, the draw's) -- without it the sampler hands an
@@ -6336,6 +6715,7 @@ f16_colour(struct comp *c, nir_function_impl *impl)
       g.f32_spare = -1;
       g.nf32made = 0;
       g.npacked = 0;
+      g.nconds = 0;
       for (unsigned k = 0; k < g.nmade;) {
          if (g.made[k].pair >= nlookups)
             g.made[k] = g.made[--g.nmade];
@@ -6385,6 +6765,11 @@ f16_colour(struct comp *c, nir_function_impl *impl)
       emit(c, usse_pack_unorm8_f16(o0, colour) | USSE_END);
    }
    if (g.failed)
+      goto fail;
+   /* (a pixel's registers as compile_fs counts them: too many, the F32
+    * program instead -- a select's pairs took FemtoVG's glyphs to 70) */
+   if (align(4 * c->ninputs + c->ncolours + c->nfetch, 4) +
+       MAX2(c->top, 2 * MAX2(g.ntemp, high)) > 64)
       goto fail;
    c->top = MAX2(c->top, 2 * MAX2(g.ntemp, high));
    c->f16 = true;
