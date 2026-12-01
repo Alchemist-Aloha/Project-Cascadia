@@ -18,3 +18,7 @@ lto = true
 strip = true
 codegen-units = 1
 panic = "abort"
+
+[patch.crates-io]
+# the SGX's shader cuts (femtovg-sgx.patch), unpacked and patched by build.sh
+femtovg = { path = "../../../build/femtovg-sgx" }

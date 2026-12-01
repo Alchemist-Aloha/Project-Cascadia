@@ -1,6 +1,6 @@
 // Cascadia panel: the iPad's helpers (wifi, bluetooth, ios, apk, poweroff,
 // brightness) behind a Material 3 GUI, with the clock and their tty output.
-import { Button, LineEdit, Switch, Slider, Spinner, Palette } from "std-widgets.slint";
+import { Button, LineEdit, ListView, Switch, Slider, Spinner, Palette } from "std-widgets.slint";
 
 // Material 3 tonal palette, baseline purple (#6750A4), dark scheme.
 export global Theme {
@@ -194,29 +194,30 @@ component Stat inherits Card {
     Text { text: root.detail; color: Theme.on-surface-variant; font-size: 13px; wrap: word-wrap; font-family: "DejaVu Sans Mono"; }
 }
 
-// Monospace log: swipe to scroll back; follows new output while scrolled to the bottom.
-component LogView inherits Flickable {
-    in property <string> text;
+// Monospace log, one row per line in a ListView: only the rows on screen are
+// laid out and drawn (Slint instantiates a ListView's visible rows only), not
+// the whole log as one wrapped Text at every frame of a swipe.  Follows new
+// lines while scrolled to the bottom; `serial` is bumped by Rust at each change.
+component LogView inherits Rectangle {
+    in property <[string]> lines;
+    in property <int> serial;
     in property <length> font-size: 12px;
-    property <bool> stick: true;
-    property <length> end-y: min(0px, self.height - self.content-height);
     vertical-stretch: 1;
-    content-width: self.width;
-    content-height: max(self.height, txt.preferred-height);
-    // `changed` misses a view created already full (the Kernel page): start at the bottom
-    init => { self.content-y = self.end-y; }
-    changed end-y => { self.content-y = self.stick ? self.end-y : max(self.content-y, self.end-y); }
-    changed content-y => { self.stick = self.content-y <= self.end-y + 4px; }
-    txt := Text {
-        width: parent.content-width;
-        height: parent.content-height;
-        text: root.text;
-        color: Theme.term-fg;
-        font-family: "DejaVu Sans Mono";
-        font-size: root.font-size;
-        wrap: word-wrap;
-        vertical-alignment: bottom;
+    lv := ListView {
+        property <bool> stick: true;
+        // a row of slack: heights of rows not yet drawn are estimates
+        changed content-y => { self.stick = self.content-y <= self.visible-height - self.content-height + 24px; }
+        for l in root.lines : Text {
+            text: l;
+            color: Theme.term-fg;
+            font-family: "DejaVu Sans Mono";
+            font-size: root.font-size;
+            wrap: word-wrap;
+        }
     }
+    function to-end() { if (root.lines.length > 0) { lv.ensure-row-visible(root.lines.length - 1, ScrollBehavior.instant); } }
+    changed serial => { if (lv.stick) { root.to-end(); } }
+    init => { root.to-end(); }
 }
 
 component Page inherits VerticalLayout {
@@ -236,7 +237,8 @@ export component AppWindow inherits Window {
     // navigation
     in-out property <int> page: 0;
     // terminal
-    in property <string> term-text;
+    in property <[string]> term-lines;
+    in property <int> term-serial;
     in property <bool> busy;
     in property <string> busy-cmd;
     // Wi-Fi
@@ -264,7 +266,8 @@ export component AppWindow inherits Window {
     in property <[KV]> ssh;
     in-out property <bool> confirm-poweroff;
     // kernel log
-    in property <string> kern-text;
+    in property <[string]> kern-lines;
+    in property <int> kern-serial;
     in-out property <bool> kern-warn-only;
     // sensors
     in property <[SGroup]> sensors-left;
@@ -297,9 +300,12 @@ export component AppWindow inherits Window {
 
     HorizontalLayout {
         // ---- navigation rail ----
+        // No background of its own: the window's is the same colour, and on
+        // the SGX every pixel shaded twice costs a frame's time.  Cached: drawn
+        // once into a texture, copied while the rest scrolls.
         Rectangle {
             width: 88px;
-            background: Theme.surface;
+            cache-rendering-hint: true;
             VerticalLayout {
                 padding-top: 16px;
                 spacing: 8px;
@@ -322,7 +328,7 @@ export component AppWindow inherits Window {
             // ---- top app bar: section and the clock ----
             Rectangle {
                 height: 72px;
-                background: Theme.surface;
+                cache-rendering-hint: true;   // (no background: the window's)
                 HorizontalLayout {
                     padding-left: 16px; padding-right: 24px;
                     alignment: space-between;
@@ -543,10 +549,12 @@ export component AppWindow inherits Window {
                         vertical-stretch: 1;
                         background: Theme.term-bg;
                         border-radius: 12px;
-                        clip: true;
+                        // no clip: a rounded one sends every draw inside through
+                        // FemtoVG's clip-shape shader (83 ms a frame here); the
+                        // ListView clips its rows to its own box already
                         VerticalLayout {
                             padding: 12px;
-                            LogView { text: root.kern-text; }
+                            LogView { lines: root.kern-lines; serial: root.kern-serial; }
                         }
                     }
                 }
@@ -605,7 +613,7 @@ export component AppWindow inherits Window {
                         if root.busy : Button { text: "Stop"; clicked => { root.stop(); } }
                         Button { text: "Clear"; clicked => { root.clear(); } }
                     }
-                    LogView { text: root.term-text; font-size: root.term-only ? 14px : 12px; }
+                    LogView { lines: root.term-lines; serial: root.term-serial; font-size: root.term-only ? 14px : 12px; }
                     HorizontalLayout {
                         spacing: 8px;
                         Rectangle {

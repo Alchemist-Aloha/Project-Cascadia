@@ -377,23 +377,23 @@ struct Kmsg {
 }
 
 impl Kmsg {
-    /// Reads what is new; true when something was.
-    fn drain(&mut self) -> bool {
+    /// Reads what is new; returns how many lines were.
+    fn drain(&mut self) -> usize {
         use std::io::Read;
         use std::os::unix::fs::OpenOptionsExt;
         if self.f.is_none() {
             self.f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open("/dev/kmsg").ok();
         }
-        let Some(f) = self.f.as_mut() else { return false };
+        let Some(f) = self.f.as_mut() else { return 0 };
         let mut buf = [0u8; 8192];
-        let mut got = false;
+        let mut got = 0;
         loop {
             match f.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
                     if let Some(l) = kmsg_line(&String::from_utf8_lossy(&buf[..n])) {
                         self.lines.push_back(l);
-                        got = true;
+                        got += 1;
                     }
                 }
                 // EPIPE: the ring wrapped past us; the next read goes on from the oldest kept
@@ -406,14 +406,23 @@ impl Kmsg {
         }
         got
     }
-    fn text(&self, warn_only: bool) -> SharedString {
-        let v: Vec<&str> = self.lines.iter().filter(|l| !warn_only || l.0 <= 4).map(|l| l.1.as_str()).collect();
-        v.join("\n").into()
+    /// The last `n` lines that pass the filter (all of them for usize::MAX).
+    fn shown(&self, warn_only: bool, n: usize) -> impl Iterator<Item = SharedString> + '_ {
+        self.lines.iter().skip(self.lines.len().saturating_sub(n)).filter(move |l| !warn_only || l.0 <= 4).map(|l| l.1.as_str().into())
+    }
+}
+
+/// Appends a line to a log's model, dropping the oldest past `cap`: rows are
+/// added and removed one at a time, so the ListView updates only those.
+fn push_capped(m: &VecModel<SharedString>, l: SharedString, cap: usize) {
+    m.push(l);
+    while m.row_count() > cap {
+        m.remove(0);
     }
 }
 
 struct Term {
-    lines: VecDeque<String>,
+    lines: Rc<VecModel<SharedString>>,
 }
 
 impl Term {
@@ -430,20 +439,13 @@ impl Term {
                 (false, c) => s.push(c),
             }
         }
-        self.lines.push_back(s);
-        while self.lines.len() > TERM_LINES {
-            self.lines.pop_front();
-        }
-    }
-    fn text(&self) -> SharedString {
-        let v: Vec<&str> = self.lines.iter().map(String::as_str).collect();
-        v.join("\n").into()
+        push_capped(&self.lines, s.into(), TERM_LINES);
     }
 }
 
 fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
-    let term = Rc::new(std::cell::RefCell::new(Term { lines: VecDeque::new() }));
+    let term = Rc::new(std::cell::RefCell::new(Term { lines: Rc::new(VecModel::default()) }));
     let running: Arc<Mutex<Option<i32>>> = Arc::new(Mutex::new(None)); // pid of the job's group
 
     let nets = Rc::new(VecModel::<NetRow>::default());
@@ -456,7 +458,7 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let mut t = term.borrow_mut();
         t.push("Cascadia panel. Helper output appears here.");
-        ui.set_term_text(t.text());
+        ui.set_term_lines(ModelRc::from(t.lines.clone()));
     }
 
     // ---- the job runner: one command at a time, output streamed ----
@@ -470,7 +472,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             }
             term.borrow_mut().push(&format!("$ {cmd}"));
-            ui.set_term_text(term.borrow().text());
+            ui.set_term_serial(ui.get_term_serial() + 1);
             let child = Command::new("/bin/sh")
                 .arg("-c")
                 .arg(format!("exec 2>&1; {cmd}"))
@@ -484,7 +486,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 Ok(c) => c,
                 Err(e) => {
                     term.borrow_mut().push(&format!("cannot run: {e}"));
-                    ui.set_term_text(term.borrow().text());
+                    ui.set_term_serial(ui.get_term_serial() + 1);
                     return;
                 }
             };
@@ -520,7 +522,7 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_append(move |line| {
             term.borrow_mut().push(&line);
             if let Some(ui) = weak.upgrade() {
-                ui.set_term_text(term.borrow().text());
+                ui.set_term_serial(ui.get_term_serial() + 1);
             }
         });
     }
@@ -553,7 +555,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 None => {
                     term.borrow_mut().push(&format!("not a helper: {helper}"));
                     if let Some(ui) = weak.upgrade() {
-                        ui.set_term_text(term.borrow().text());
+                        ui.set_term_serial(ui.get_term_serial() + 1);
                     }
                 }
             }
@@ -572,9 +574,9 @@ fn main() -> Result<(), slint::PlatformError> {
         let term = term.clone();
         let weak = ui.as_weak();
         ui.on_clear(move || {
-            term.borrow_mut().lines.clear();
+            term.borrow().lines.set_vec(Vec::new());
             if let Some(ui) = weak.upgrade() {
-                ui.set_term_text("".into());
+                ui.set_term_serial(ui.get_term_serial() + 1);
             }
         });
     }
@@ -659,6 +661,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let mut prev_cpu = cpu_times(&std::fs::read_to_string("/proc/stat").unwrap_or_default());
         let mut kmsg = Kmsg { f: None, lines: VecDeque::new() };
         let mut kmsg_shown: Option<bool> = None; // the filter last drawn, None: redraw
+        let kern = Rc::new(VecModel::<SharedString>::default());
+        ui.set_kern_lines(ModelRc::from(kern.clone()));
         move || {
             let Some(ui) = weak.upgrade() else { return };
             let (t, d) = local_time();
@@ -699,9 +703,18 @@ fn main() -> Result<(), slint::PlatformError> {
             sensors_on.store(ui.get_page() == 8, std::sync::atomic::Ordering::Relaxed);
             if ui.get_page() == 7 {
                 let warn = ui.get_kern_warn_only();
-                if kmsg.drain() || kmsg_shown != Some(warn) {
-                    ui.set_kern_text(kmsg.text(warn));
+                let new = kmsg.drain();
+                let refilter = kmsg_shown != Some(warn);
+                if refilter {
+                    kern.set_vec(kmsg.shown(warn, usize::MAX).collect::<Vec<_>>());
                     kmsg_shown = Some(warn);
+                } else {
+                    for l in kmsg.shown(warn, new) {
+                        push_capped(&kern, l, KMSG_LINES);
+                    }
+                }
+                if refilter || new > 0 {
+                    ui.set_kern_serial(ui.get_kern_serial() + 1); // LogView follows to the end
                 }
             }
             if n % 5 == 0 {
@@ -792,8 +805,13 @@ mod tests {
         assert_eq!(kmsg_line("12,900,34317023,-;P105: x\n").map(|l| l.0), Some(4));
         assert_eq!(kmsg_line("garbage"), None);
         let k = Kmsg { f: None, lines: [(3, "e".to_string()), (6, "i".to_string())].into() };
-        assert_eq!(k.text(true).as_str(), "e");
-        assert_eq!(k.text(false).as_str(), "e\ni");
+        assert_eq!(k.shown(true, usize::MAX).collect::<Vec<_>>(), vec![SharedString::from("e")]);
+        assert_eq!(k.shown(false, 1).collect::<Vec<_>>(), vec![SharedString::from("i")]);
+        let m = VecModel::default();
+        for l in ["a", "b", "c"] {
+            push_capped(&m, l.into(), 2);
+        }
+        assert_eq!(m.iter().collect::<Vec<_>>(), vec![SharedString::from("b"), SharedString::from("c")]);
     }
 
     #[test]

@@ -27,5 +27,16 @@ export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=clang
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_RUSTFLAGS="-C target-feature=-crt-static -C link-self-contained=no -C link-arg=--target=$CT -C link-arg=--sysroot=$S -C link-arg=-fuse-ld=lld"
 export PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_SYSROOT_DIR="$S"
 export PKG_CONFIG_LIBDIR="$S/usr/lib/pkgconfig:$S/usr/share/pkgconfig"
+# FemtoVG with femtovg-sgx.patch (Cargo.toml's [patch.crates-io]): the crate
+# from crates.io, checked, unpacked into build/femtovg-sgx, patched
+FV="$A5/build/femtovg-sgx"
+if ! cmp -s "$HERE/femtovg-sgx.patch" "$FV/.applied.patch" 2>/dev/null; then
+    rm -rf "$FV" "$FV.crate"; mkdir -p "$FV"
+    curl -fsSL -o "$FV.crate" https://static.crates.io/crates/femtovg/femtovg-0.28.0.crate
+    echo "bdd6dfbb6f827356c8a284b9b7ab83828d6d630fe5457aa59f56092ee49f407a  $FV.crate" | sha256sum -c --quiet
+    tar -xzf "$FV.crate" -C "$FV" --strip-components=1 && rm -f "$FV.crate"
+    patch -d "$FV" -p1 --quiet < "$HERE/femtovg-sgx.patch"
+    cp "$HERE/femtovg-sgx.patch" "$FV/.applied.patch"
+fi
 cd "$HERE"
 cargo build --release --target "$T"

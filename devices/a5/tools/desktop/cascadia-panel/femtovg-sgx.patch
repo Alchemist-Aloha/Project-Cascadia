@@ -1,0 +1,40 @@
+FemtoVG 0.28.0's fragment shader for the A5's SGX543MP2 (Mesa's sgx driver).
+
+The sgx compiler has no real control flow yet: both sides of a branch run
+for every pixel, so code behind a uniform that is never set still costs.
+Measured with SGX_DEBUG=fps,sync, the panel redrawing at full speed:
+
+- the rounded scissor (scissorRadius > 0) is compiled only under
+  ROUNDED_SCISSOR, which nothing defines: Slint scissors with rectangles
+  (intersect_scissor), never rounded_scissor.  Terminal page 48 -> 35 ms
+  a frame on the GPU.
+- glyph draws skip strokeMask(): the glyph path never uses strokeAlpha
+  (only its discard, which strokeThr -1 never takes).  Home 40 -> 35 ms.
+
+    tools/desktop/cascadia-panel/build.sh applies it to the crate.
+
+--- a/src/renderer/opengl/main-fs.glsl
++++ b/src/renderer/opengl/main-fs.glsl
+@@ -72,11 +72,13 @@
+ 
+ // Scissoring
+ float scissorMask(vec2 p) {
++#ifdef ROUNDED_SCISSOR
+     if (scissorRadius > 0.0) {
+         vec2 pt = (scissorMat * vec3(p,1.0)).xy;
+         float distance = sdroundrect(pt, scissorExt, scissorRadius);
+         return clamp(0.5 - distance * min(scissorScale.x, scissorScale.y), 0.0, 1.0);
+     }
++#endif
+ 
+     vec2 sc = (abs((scissorMat * vec3(p,1.0)).xy) - scissorExt);
+     sc = vec2(0.5,0.5) - sc * scissorScale;
+@@ -424,7 +426,7 @@
+ 
+ #ifdef EDGE_AA
+     float strokeAlpha = 1.0;
+-#if SELECT_SHADER != 6
++#if SELECT_SHADER != 6 && !defined(ENABLE_GLYPH_TEXTURE)
+     strokeAlpha = strokeMask();
+     if (strokeAlpha < strokeThr) discard;
+ #endif
