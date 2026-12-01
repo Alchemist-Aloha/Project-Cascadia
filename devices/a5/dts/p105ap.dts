@@ -1111,6 +1111,48 @@
                                "0", "1", "0",
                                "0", "0", "1";
             };
+
+            gyro@6a {
+                /* WHO_AM_I 0xd5: the L3GD20's registers (patches/tree/0008) */
+                compatible = "apple,ap3gdl-gyro";
+                reg = <0x6a>;
+                /* the ADT's orientation as it is: a rate has no gravity
+                 * convention to flip, unlike the accelerometer's */
+                mount-matrix = "0", "-1", "0",
+                               "1", "0", "0",
+                               "0", "0", "1";
+            };
+
+            light-sensor@39 {
+                /* ID 0x93: TSL2581 revision 3 (tsl2583.c takes 0x9X) */
+                compatible = "amstaos,tsl2581";
+                reg = <0x39>;
+            };
+        };
+
+        /* The ADT's arm-io/i2c1: AIC interrupt 0x13, clock gate on from
+         * the boot as i2c0's and i2c2's (docs/research/p105-sensors.md).
+         * The compass is on it; the ADT's prox,ad7147a at 0x2c has no
+         * device-tree driver (ad714x takes board data only). */
+        i2c1: i2c@3300000 {
+            compatible = "apple,s5l8940x-i2c";
+            reg = <0x3300000 0x1000>;
+            clock-frequency = <100000>;
+            interrupts = <19>;
+            clocks = <&refclk24mhz>;
+            clock-names = "i2c";
+            #address-cells = <1>;
+            #size-cells = <0>;
+            status = "okay";
+
+            magnetometer@c {
+                compatible = "asahi-kasei,ak8963";
+                reg = <0x0c>;
+                /* the ADT's orientation as it is */
+                mount-matrix = "-1", "0", "0",
+                               "0", "-1", "0",
+                               "0", "0", "1";
+            };
         };
 
 	};
