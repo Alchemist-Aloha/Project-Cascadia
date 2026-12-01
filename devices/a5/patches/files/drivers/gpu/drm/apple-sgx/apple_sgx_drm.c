@@ -1149,7 +1149,7 @@ static int sgx_ioctl_submit(struct drm_device *drm, void *data, struct drm_file 
 		goto out_job;
 	job->details = job->details_map.vaddr + args->details_offset;
 
-	ret = drm_sched_job_init(&job->base, &fpriv->entity, 1, NULL);
+	ret = drm_sched_job_init(&job->base, &fpriv->entity, 1, NULL, file->client_id);
 	if (ret)
 		goto out_job;
 	ret = sgx_job_in_syncs(job, file, args);
@@ -1346,10 +1346,14 @@ int apple_sgx_drm_init(struct apple_sgx *sgx)
 	else if (ret)
 		return ret;
 
-	ret = drm_sched_init(&sdrm->sched, &sgx_sched_ops, NULL, DRM_SCHED_PRIORITY_COUNT,
-			     clamp(inflight, 1u, (unsigned int)SGX_MAX_INFLIGHT), 0,
-			     msecs_to_jiffies(render_timeout_ms), NULL, NULL,
-			     "apple-sgx-render", sgx->dev);
+	ret = drm_sched_init(&sdrm->sched, &(const struct drm_sched_init_args){
+			.ops = &sgx_sched_ops,
+			.num_rqs = DRM_SCHED_PRIORITY_COUNT,
+			.credit_limit = clamp(inflight, 1u, (unsigned int)SGX_MAX_INFLIGHT),
+			.timeout = msecs_to_jiffies(render_timeout_ms),
+			.name = "apple-sgx-render",
+			.dev = sgx->dev,
+		});
 	if (ret)
 		return ret;
 

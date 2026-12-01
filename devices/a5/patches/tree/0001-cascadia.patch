@@ -1,6 +1,6 @@
 Cascadia: every edit to an existing kernel file, as one patch.
 
-Generated from the working tree against the pinned v6.12 with:
+Generated from the working tree against the pinned v6.12.120 with:
 
     git diff -- <the files below>      (excluding files corrupted by macOS's
                                         case-insensitive filesystem -- see below)
@@ -23,7 +23,7 @@ hang.  They cost nothing and they are how that hang was found; drop them when
 the framebuffer debug path goes.
 
 diff --git a/arch/arm/Kconfig b/arch/arm/Kconfig
-index 202397be7..e925dc556 100644
+index 51c6b2db9..67898164b 100644
 --- a/arch/arm/Kconfig
 +++ b/arch/arm/Kconfig
 @@ -359,6 +359,8 @@ source "arch/arm/mach-actions/Kconfig"
@@ -36,7 +36,7 @@ index 202397be7..e925dc556 100644
  
  source "arch/arm/mach-aspeed/Kconfig"
 diff --git a/arch/arm/Makefile b/arch/arm/Makefile
-index aafebf145..173205729 100644
+index dee8c9fe2..9dd7954db 100644
 --- a/arch/arm/Makefile
 +++ b/arch/arm/Makefile
 @@ -173,6 +173,7 @@ textofs-$(CONFIG_ARCH_AXXIA) := 0x00308000
@@ -57,10 +57,10 @@ index efe38eb25..4a49736c3 100644
  subdir-y += xilinx
 +dtb-$(CONFIG_ARCH_APPLE_S5L) += ipad-mini1.dtb
 diff --git a/arch/arm/kernel/entry-armv.S b/arch/arm/kernel/entry-armv.S
-index 1dfae1af8..e4084f15d 100644
+index a3d050ce9..fe0575f55 100644
 --- a/arch/arm/kernel/entry-armv.S
 +++ b/arch/arm/kernel/entry-armv.S
-@@ -224,6 +224,15 @@ ENDPROC(__dabt_svc)
+@@ -225,6 +225,15 @@ ENDPROC(__dabt_svc)
  	.align	5
  __irq_svc:
  	svc_entry
@@ -76,7 +76,7 @@ index 1dfae1af8..e4084f15d 100644
  	irq_handler from_user=0
  
  #ifdef CONFIG_PREEMPTION
-@@ -235,6 +244,7 @@ __irq_svc:
+@@ -236,6 +245,7 @@ __irq_svc:
  	blne	svc_preempt
  #endif
  
@@ -85,10 +85,10 @@ index 1dfae1af8..e4084f15d 100644
   UNWIND(.fnend		)
  ENDPROC(__irq_svc)
 diff --git a/arch/arm/kernel/smp.c b/arch/arm/kernel/smp.c
-index 3431c0553..2d46adad3 100644
+index f548ada37..ed5b54b07 100644
 --- a/arch/arm/kernel/smp.c
 +++ b/arch/arm/kernel/smp.c
-@@ -469,7 +469,8 @@ asmlinkage void secondary_start_kernel(struct task_struct *task)
+@@ -458,7 +458,8 @@ asmlinkage void secondary_start_kernel(void)
  	complete(&cpu_running);
  
  	local_irq_enable();
@@ -99,10 +99,10 @@ index 3431c0553..2d46adad3 100644
  
  	/*
 diff --git a/arch/arm/mm/alignment.c b/arch/arm/mm/alignment.c
-index 3c6ddb1af..c9e36089c 100644
+index f6c1e6b61..f17953abf 100644
 --- a/arch/arm/mm/alignment.c
 +++ b/arch/arm/mm/alignment.c
-@@ -343,7 +343,7 @@ do_alignment_ldrhstrh(unsigned long addr, u32 instr, struct pt_regs *regs)
+@@ -346,7 +346,7 @@ do_alignment_ldrhstrh(unsigned long addr, u32 instr, struct pt_regs *regs)
  
  	ai_half += 1;
  
@@ -111,7 +111,7 @@ index 3c6ddb1af..c9e36089c 100644
  		goto user;
  
  	if (LDST_L_BIT(instr)) {
-@@ -405,7 +405,7 @@ do_alignment_ldrdstrd(unsigned long addr, u32 instr, struct pt_regs *regs)
+@@ -414,7 +414,7 @@ do_alignment_ldrdstrd(unsigned long addr, u32 instr, struct pt_regs *regs)
  
  	ai_dword += 1;
  
@@ -120,7 +120,7 @@ index 3c6ddb1af..c9e36089c 100644
  		goto user;
  
  	if (load) {
-@@ -454,7 +454,8 @@ do_alignment_ldrstr(unsigned long addr, u32 instr, struct pt_regs *regs)
+@@ -469,7 +469,8 @@ do_alignment_ldrstr(unsigned long addr, u32 instr, struct pt_regs *regs)
  
  	ai_word += 1;
  
@@ -130,20 +130,56 @@ index 3c6ddb1af..c9e36089c 100644
  		goto trans;
  
  	if (LDST_L_BIT(instr)) {
-@@ -545,7 +546,7 @@ do_alignment_ldmstm(unsigned long addr, u32 instr, struct pt_regs *regs)
+@@ -566,7 +567,7 @@ do_alignment_ldmstm(unsigned long addr, u32 instr, struct pt_regs *regs)
  	}
  #endif
  
 -	if (user_mode(regs)) {
 +	if (user_mode(regs) || addr < TASK_SIZE) {
- 		unsigned int __ua_flags = uaccess_save_and_enable();
+ 		ua_flags = uaccess_save_and_enable();
+ 		ua_saved = true;
  		for (regbits = REGMASK_BITS(instr), rd = 0; regbits;
- 		     regbits >>= 1, rd += 1)
+diff --git a/drivers/bluetooth/btbcm.c b/drivers/bluetooth/btbcm.c
+index 0a60660fc..ac5d16531 100644
+--- a/drivers/bluetooth/btbcm.c
++++ b/drivers/bluetooth/btbcm.c
+@@ -31,6 +31,8 @@
+ #define BDADDR_BCM4334B0 (&(bdaddr_t) {{0x00, 0x00, 0x00, 0xb0, 0x34, 0x43}})
+ #define BDADDR_BCM4345C5 (&(bdaddr_t) {{0xac, 0x1f, 0x00, 0xc5, 0x45, 0x43}})
+ #define BDADDR_BCM43341B (&(bdaddr_t) {{0xac, 0x1f, 0x00, 0x1b, 0x34, 0x43}})
++#define BDADDR_BCM4334B1_APPLE (&(bdaddr_t) {{0xac, 0x1f, 0x34, 0x43, 0x34, 0x43}})
++#define BDADDR_BCM4330B1_APPLE (&(bdaddr_t) {{0xac, 0x1f, 0x30, 0x43, 0x30, 0x43}})
+ 
+ #define BCM_FW_NAME_LEN			64
+ #define BCM_FW_NAME_COUNT_MAX		4
+@@ -120,6 +122,11 @@ int btbcm_check_bdaddr(struct hci_dev *hdev)
+ 	 *
+ 	 * The address AA:AA:AA:AA:AA:AA indicates a BCM43430A1 controller
+ 	 * with no configured address.
++	 *
++	 * The address 43:34:43:34:1F:AC indicates a BCM4334 running Apple's
++	 * patchram (iPad mini, iOS's BlueTool), which leaves the address to
++	 * the host; 43:30:43:30:1F:AC the same for the iPad 3's BCM4330
++	 * ("BCM4330B1 37.4 MHz Class 1.5 Olympic Mike Module").
+ 	 */
+ 	if (!bacmp(&bda->bdaddr, BDADDR_BCM20702A0) ||
+ 	    !bacmp(&bda->bdaddr, BDADDR_BCM20702A1) ||
+@@ -130,7 +137,9 @@ int btbcm_check_bdaddr(struct hci_dev *hdev)
+ 	    !bacmp(&bda->bdaddr, BDADDR_BCM4345C5) ||
+ 	    !bacmp(&bda->bdaddr, BDADDR_BCM43430A0) ||
+ 	    !bacmp(&bda->bdaddr, BDADDR_BCM43430A1) ||
+-	    !bacmp(&bda->bdaddr, BDADDR_BCM43341B)) {
++	    !bacmp(&bda->bdaddr, BDADDR_BCM43341B) ||
++	    !bacmp(&bda->bdaddr, BDADDR_BCM4334B1_APPLE) ||
++	    !bacmp(&bda->bdaddr, BDADDR_BCM4330B1_APPLE)) {
+ 		/* Try falling back to BDADDR EFI variable */
+ 		if (btbcm_set_bdaddr_from_efi(hdev) != 0) {
+ 			bt_dev_info(hdev, "BCM: Using default device address (%pMR)",
 diff --git a/drivers/clk/Kconfig b/drivers/clk/Kconfig
-index 299bc678e..d67b9f1d5 100644
+index 0fe07a594..d14b61fae 100644
 --- a/drivers/clk/Kconfig
 +++ b/drivers/clk/Kconfig
-@@ -546,4 +546,12 @@ config CLK_FD_KUNIT_TEST
+@@ -544,4 +544,12 @@ config CLK_FD_KUNIT_TEST
  	help
  	  Kunit test for the clk-fractional-divider type.
  
@@ -157,19 +193,44 @@ index 299bc678e..d67b9f1d5 100644
 +
  endif
 diff --git a/drivers/clk/Makefile b/drivers/clk/Makefile
-index fb8878a5d..929d531e1 100644
+index db202b614..858ee175b 100644
 --- a/drivers/clk/Makefile
 +++ b/drivers/clk/Makefile
-@@ -149,3 +149,4 @@ endif
+@@ -148,3 +148,4 @@ endif
  obj-y					+= xilinx/
  obj-$(CONFIG_ARCH_ZYNQ)			+= zynq/
  obj-$(CONFIG_COMMON_CLK_ZYNQMP)         += zynqmp/
 +obj-$(CONFIG_S5L8940X_PMGR_CLK)   += clk-s5l8940x-pmgr.o
+diff --git a/drivers/gpu/drm/Kconfig b/drivers/gpu/drm/Kconfig
+index 62b9fdae9..f9e878676 100644
+--- a/drivers/gpu/drm/Kconfig
++++ b/drivers/gpu/drm/Kconfig
+@@ -467,6 +467,8 @@ source "drivers/gpu/drm/vboxvideo/Kconfig"
+ 
+ source "drivers/gpu/drm/lima/Kconfig"
+ 
++source "drivers/gpu/drm/apple-sgx/Kconfig"
++
+ source "drivers/gpu/drm/panfrost/Kconfig"
+ 
+ source "drivers/gpu/drm/panthor/Kconfig"
+diff --git a/drivers/gpu/drm/Makefile b/drivers/gpu/drm/Makefile
+index 4a899e75a..9c85fcd8f 100644
+--- a/drivers/gpu/drm/Makefile
++++ b/drivers/gpu/drm/Makefile
+@@ -212,6 +212,7 @@ obj-$(CONFIG_DRM_TVE200) += tve200/
+ obj-$(CONFIG_DRM_XEN) += xen/
+ obj-$(CONFIG_DRM_VBOXVIDEO) += vboxvideo/
+ obj-$(CONFIG_DRM_LIMA)  += lima/
++obj-$(CONFIG_DRM_APPLE_SGX) += apple-sgx/
+ obj-$(CONFIG_DRM_PANFROST) += panfrost/
+ obj-$(CONFIG_DRM_PANTHOR) += panthor/
+ obj-$(CONFIG_DRM_ASPEED_GFX) += aspeed/
 diff --git a/drivers/i2c/busses/Kconfig b/drivers/i2c/busses/Kconfig
-index 6b3ba7e57..df0338882 100644
+index b0185c096..3acf2434a 100644
 --- a/drivers/i2c/busses/Kconfig
 +++ b/drivers/i2c/busses/Kconfig
-@@ -1530,4 +1530,8 @@ config I2C_VIRTIO
+@@ -1534,4 +1534,8 @@ config I2C_VIRTIO
            This driver can also be built as a module. If so, the module
            will be called i2c-virtio.
  
@@ -188,7 +249,7 @@ index ecc07c50f..5f2327a8e 100644
  ccflags-$(CONFIG_I2C_DEBUG_BUS) := -DDEBUG
 +obj-$(CONFIG_I2C_S5L8940X)    += i2c-s5l8940x.o
 diff --git a/drivers/i2c/busses/i2c-s3c2410.c b/drivers/i2c/busses/i2c-s3c2410.c
-index 7698d9d59..dc856943c 100644
+index f24303cf1..fc9cbf0b2 100644
 --- a/drivers/i2c/busses/i2c-s3c2410.c
 +++ b/drivers/i2c/busses/i2c-s3c2410.c
 @@ -139,6 +139,7 @@ static void i2c_s3c_irq_nextbyte(struct s3c24xx_i2c *i2c, unsigned long iicstat)
@@ -217,7 +278,7 @@ index 7698d9d59..dc856943c 100644
  	}
  	dev_err(i2c->dev, "ack was not received\n");
  	return false;
-@@ -621,7 +622,7 @@ static int s3c24xx_i2c_set_master(struct s3c24xx_i2c *i2c)
+@@ -626,7 +627,7 @@ static int s3c24xx_i2c_set_master(struct s3c24xx_i2c *i2c)
  		if (!(iicstat & S3C2410_IICSTAT_BUSBUSY))
  			return 0;
  
@@ -226,7 +287,7 @@ index 7698d9d59..dc856943c 100644
  	}
  
  	return -ETIMEDOUT;
-@@ -668,7 +669,7 @@ static void s3c24xx_i2c_wait_idle(struct s3c24xx_i2c *i2c)
+@@ -673,7 +674,7 @@ static void s3c24xx_i2c_wait_idle(struct s3c24xx_i2c *i2c)
  	delay = 1;
  	while ((iicstat & S3C2410_IICSTAT_START) &&
  	       ktime_us_delta(now, start) < S3C2410_IDLE_TIMEOUT) {
@@ -235,7 +296,7 @@ index 7698d9d59..dc856943c 100644
  		if (delay < S3C2410_IDLE_TIMEOUT / 10)
  			delay <<= 1;
  		now = ktime_get();
-@@ -715,7 +716,19 @@ static int s3c24xx_i2c_doxfer(struct s3c24xx_i2c *i2c,
+@@ -720,7 +721,19 @@ static int s3c24xx_i2c_doxfer(struct s3c24xx_i2c *i2c,
  				dev_err(i2c->dev, "deal with arbitration loss\n");
  		}
  	} else {
@@ -280,10 +341,10 @@ index 82bc837ca..c4602d435 100644
  obj-$(CONFIG_TOUCHSCREEN_HIMAX_HX83112B)	+= himax_hx83112b.o
 +obj-$(CONFIG_TOUCHSCREEN_APPLE_Z2)    += apple-z2.o
 diff --git a/drivers/irqchip/Kconfig b/drivers/irqchip/Kconfig
-index d82bcab23..dc5ef3b6b 100644
+index 5d5b3cf38..b6d8ae917 100644
 --- a/drivers/irqchip/Kconfig
 +++ b/drivers/irqchip/Kconfig
-@@ -739,3 +739,16 @@ config SUNPLUS_SP7021_INTC
+@@ -742,3 +742,16 @@ config SUNPLUS_SP7021_INTC
  	  the primary controller on C-Chip.
  
  endmenu
@@ -313,10 +374,10 @@ index e3679ec2b..6a91a4940 100644
  obj-$(CONFIG_EXYNOS_IRQ_COMBINER)	+= exynos-combiner.o
  obj-$(CONFIG_FARADAY_FTINTC010)		+= irq-ftintc010.o
 diff --git a/drivers/mfd/Kconfig b/drivers/mfd/Kconfig
-index f9325bcce..afe8fccdf 100644
+index f08b8009e..b297bedc8 100644
 --- a/drivers/mfd/Kconfig
 +++ b/drivers/mfd/Kconfig
-@@ -1481,6 +1481,11 @@ config STMPE_SPI
+@@ -1505,6 +1505,11 @@ config STMPE_SPI
  	depends on SPI_MASTER
  	help
  	  This is used to enable SPI interface of STMPE
@@ -328,7 +389,7 @@ index f9325bcce..afe8fccdf 100644
  endmenu
  
  config MFD_STA2X11
-@@ -2279,6 +2284,11 @@ config MCP_UCB1200_TS
+@@ -2303,6 +2308,11 @@ config MCP_UCB1200_TS
  	tristate "Touchscreen interface support"
  	depends on MCP_UCB1200 && INPUT
  
@@ -340,7 +401,7 @@ index f9325bcce..afe8fccdf 100644
  endmenu
  
  config MFD_CS40L50_CORE
-@@ -2402,5 +2412,10 @@ config MFD_RSMU_SPI
+@@ -2426,5 +2436,10 @@ config MFD_RSMU_SPI
  	  Additional drivers must be enabled in order to use the functionality
  	  of the device.
  
@@ -360,8 +421,49 @@ index 2a9f91e81..ca986f254 100644
  obj-$(CONFIG_MFD_RSMU_I2C)	+= rsmu_i2c.o rsmu_core.o
  obj-$(CONFIG_MFD_RSMU_SPI)	+= rsmu_spi.o rsmu_core.o
 +obj-$(CONFIG_MFD_APPLE_PMU_I2C)    += apple-pmu-i2c.o
+diff --git a/drivers/mtd/devices/Kconfig b/drivers/mtd/devices/Kconfig
+index ff2f9e55e..e73b65842 100644
+--- a/drivers/mtd/devices/Kconfig
++++ b/drivers/mtd/devices/Kconfig
+@@ -206,6 +206,24 @@ config MTD_ST_SPI_FSM
+ 	  SPI Fast Sequence Mode (FSM) Serial Flash Controller and support
+ 	  for a subset of connected Serial Flash devices.
+ 
++config MTD_APPLE_H2FMI
++	tristate "Apple S5L H2FMI / PPN NAND (read-only)"
++	depends on ARCH_APPLE_S5L || COMPILE_TEST
++	help
++	  Apple's flash controller as it appears on the A5 (S5L8940X/8942X),
++	  driving the Hynix PPN packages the iPad mini 1 boots iOS from.  The
++	  package does its own ECC, so this is a plain MTD and not a raw-NAND
++	  driver.  One MTD per die; four on this board.
++
++	  READ ONLY.  The driver's opcode allowlist contains no program and no
++	  erase, so it cannot damage whatever the NAND already holds -- which
++	  on an un-restored device is somebody's iOS install.
++
++	  Say Y to read the NAND from Linux, for instance to check a dump or
++	  to mount iOS's own partitions.
++
++	  If unsure, say N.
++
+ if MTD_DOCG3
+ config BCH_CONST_M
+ 	default 14
+diff --git a/drivers/mtd/devices/Makefile b/drivers/mtd/devices/Makefile
+index d11eb2b8b..8135496fe 100644
+--- a/drivers/mtd/devices/Makefile
++++ b/drivers/mtd/devices/Makefile
+@@ -18,6 +18,7 @@ obj-$(CONFIG_MTD_SST25L)	+= sst25l.o
+ obj-$(CONFIG_MTD_BCM47XXSFLASH)	+= bcm47xxsflash.o
+ obj-$(CONFIG_MTD_ST_SPI_FSM)    += st_spi_fsm.o
+ obj-$(CONFIG_MTD_POWERNV_FLASH)	+= powernv_flash.o
++obj-$(CONFIG_MTD_APPLE_H2FMI)	+= mtd-apple-h2fmi.o
+ 
+ 
+ CFLAGS_docg3.o			+= -I$(src)
 diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
-index 349aa3439..2b54e536c 100644
+index a2a0cc43b..9f8147fc8 100644
 --- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
 +++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
 @@ -1987,8 +1987,14 @@ static s32 brcmf_set_auth_type(struct net_device *ndev,
@@ -382,7 +484,7 @@ index 349aa3439..2b54e536c 100644
  	}
  
 diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/usb.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/usb.c
-index 8afbf529c..5ea0eb0c6 100644
+index 56fa7e28e..d7e208afd 100644
 --- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/usb.c
 +++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/usb.c
 @@ -6,6 +6,7 @@
@@ -613,7 +715,7 @@ index 8afbf529c..5ea0eb0c6 100644
  		return false;
  	} else {
  		devinfo->bus_pub.devid = chipid;
-@@ -1006,6 +1135,39 @@ static int brcmf_usb_dlrun(struct brcmf_usbdev_info *devinfo)
+@@ -1008,6 +1137,39 @@ static int brcmf_usb_dlrun(struct brcmf_usbdev_info *devinfo)
  	if (state.state == cpu_to_le32(DL_RUNNABLE)) {
  		if (brcmf_usb_dl_cmd(devinfo, DL_GO, &state, sizeof(state)))
  			return -ENODEV;
@@ -653,7 +755,7 @@ index 8afbf529c..5ea0eb0c6 100644
  		if (brcmf_usb_resetcfg(devinfo))
  			return -ENODEV;
  		/* The Dongle may go for re-enumeration. */
-@@ -1061,6 +1223,8 @@ static void brcmf_usb_detach(struct brcmf_usbdev_info *devinfo)
+@@ -1063,6 +1225,8 @@ static void brcmf_usb_detach(struct brcmf_usbdev_info *devinfo)
  
  	usb_free_urb(devinfo->ctl_urb);
  	usb_free_urb(devinfo->bulk_urb);
@@ -662,7 +764,7 @@ index 8afbf529c..5ea0eb0c6 100644
  
  	kfree(devinfo->tx_reqs);
  	kfree(devinfo->rx_reqs);
-@@ -1084,7 +1248,8 @@ static int check_file(const u8 *headers)
+@@ -1086,7 +1250,8 @@ static int check_file(const u8 *headers)
  	headers += sizeof(struct trx_header_le);
  
  	if (le32_to_cpu(trx->flag_version) & TRX_UNCOMP_IMAGE) {
@@ -672,7 +774,7 @@ index 8afbf529c..5ea0eb0c6 100644
  		return actual_len + sizeof(struct trx_header_le);
  	}
  	return -1;
-@@ -1170,6 +1335,7 @@ static void brcmf_usb_probe_phase2(struct device *dev, int ret,
+@@ -1172,6 +1337,7 @@ static void brcmf_usb_probe_phase2(struct device *dev, int ret,
  {
  	struct brcmf_bus *bus = dev_get_drvdata(dev);
  	struct brcmf_usbdev_info *devinfo = bus->bus_priv.usb->devinfo;
@@ -680,7 +782,7 @@ index 8afbf529c..5ea0eb0c6 100644
  	const struct firmware *fw;
  
  	if (ret)
-@@ -1208,6 +1374,23 @@ static void brcmf_usb_probe_phase2(struct device *dev, int ret,
+@@ -1210,6 +1376,23 @@ static void brcmf_usb_probe_phase2(struct device *dev, int ret,
  	return;
  error:
  	brcmf_dbg(TRACE, "failed: dev=%s, err=%d\n", dev_name(dev), ret);
@@ -704,7 +806,7 @@ index 8afbf529c..5ea0eb0c6 100644
  	complete(&devinfo->dev_init_done);
  	device_release_driver(dev);
  }
-@@ -1287,6 +1470,9 @@ static int brcmf_usb_probe_cb(struct brcmf_usbdev_info *devinfo,
+@@ -1290,6 +1473,9 @@ static int brcmf_usb_probe_cb(struct brcmf_usbdev_info *devinfo,
  	bus->chip = bus_pub->devid;
  	bus->chiprev = bus_pub->chiprev;
  
@@ -714,7 +816,7 @@ index 8afbf529c..5ea0eb0c6 100644
  	fwreq = brcmf_usb_prepare_fw_request(devinfo);
  	if (!fwreq) {
  		ret = -ENOMEM;
-@@ -1395,6 +1581,10 @@ brcmf_usb_probe(struct usb_interface *intf, const struct usb_device_id *id)
+@@ -1400,6 +1586,10 @@ brcmf_usb_probe(struct usb_interface *intf, const struct usb_device_id *id)
  	for (ep = 0; ep < num_of_eps; ep++) {
  		endpoint = &intf->cur_altsetting->endpoint[ep].desc;
  		endpoint_num = usb_endpoint_num(endpoint);
@@ -725,7 +827,7 @@ index 8afbf529c..5ea0eb0c6 100644
  		if (!usb_endpoint_xfer_bulk(endpoint))
  			continue;
  		if (usb_endpoint_dir_in(endpoint)) {
-@@ -1540,6 +1730,8 @@ static const struct usb_device_id brcmf_usb_devid_table[] = {
+@@ -1545,6 +1735,8 @@ static const struct usb_device_id brcmf_usb_devid_table[] = {
  	BRCMF_USB_DEVICE(BRCM_USB_43236_DEVICE_ID),
  	BRCMF_USB_DEVICE(BRCM_USB_43242_DEVICE_ID),
  	BRCMF_USB_DEVICE(BRCM_USB_43569_DEVICE_ID),
@@ -760,10 +862,10 @@ index ebc399560..5c89aacbb 100644
  					   xilinx/
 +obj-$(CONFIG_PHY_APPLE_S5L_USB)	+= phy-apple-s5l-usb.o
 diff --git a/drivers/pinctrl/Kconfig b/drivers/pinctrl/Kconfig
-index 354536de5..acf77c49d 100644
+index 7cb21d3ea..c6ec0091b 100644
 --- a/drivers/pinctrl/Kconfig
 +++ b/drivers/pinctrl/Kconfig
-@@ -618,4 +618,11 @@ source "drivers/pinctrl/uniphier/Kconfig"
+@@ -621,4 +621,11 @@ source "drivers/pinctrl/uniphier/Kconfig"
  source "drivers/pinctrl/visconti/Kconfig"
  source "drivers/pinctrl/vt8500/Kconfig"
  
@@ -784,11 +886,51 @@ index 97823f52b..c7ef983ad 100644
  obj-$(CONFIG_PINCTRL_VISCONTI)	+= visconti/
  obj-$(CONFIG_ARCH_VT8500)	+= vt8500/
 +obj-$(CONFIG_PINCTRL_S5L8940X_GPIO)  += pinctrl-s5l8940x-gpio.o
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index bcfa63fb9..c7d7849c2 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -263,6 +263,22 @@ config MANAGER_SBS
+ 	  This driver can also be built as a module. If so, the module will be
+ 	  called sbs-manager.
+ 
++config BATTERY_APPLE_HDQ
++	tristate "Apple iPad mini 1 battery gauge (bq27540 on HDQ over UART)"
++	depends on ARCH_APPLE_S5L || COMPILE_TEST
++	help
++	  The iPad mini 1's bq27540 gas gauge, read over its one-wire HDQ bus
++	  through UART5 as iOS does it: charge, voltage, current, temperature,
++	  capacities and cycle count, as the "battery" power supply.
++
++config CHARGER_APPLE_PMU
++	tristate "Apple iPad mini 1 USB input current limit (D1946 PMU)"
++	depends on MFD_APPLE_PMU_I2C && POWER_SUPPLY
++	help
++	  Raises the D1946 PMU's USB input current limit (register 0x3d) the
++	  way iBEC does, so the iPad mini 1 charges under Linux.  It writes
++	  nothing until armed through its "armed" module parameter.
++
+ config BATTERY_BQ27XXX
+ 	tristate "BQ27xxx battery driver"
+ 	help
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index 6673860ff..a46cfe8f3 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -44,6 +44,8 @@ obj-$(CONFIG_BATTERY_WM97XX)	+= wm97xx_battery.o
+ obj-$(CONFIG_BATTERY_SBS)	+= sbs-battery.o
+ obj-$(CONFIG_CHARGER_SBS)	+= sbs-charger.o
+ obj-$(CONFIG_MANAGER_SBS)	+= sbs-manager.o
++obj-$(CONFIG_BATTERY_APPLE_HDQ)	+= apple-hdq-battery.o
++obj-$(CONFIG_CHARGER_APPLE_PMU)	+= apple-pmu-charger.o
+ obj-$(CONFIG_BATTERY_BQ27XXX)	+= bq27xxx_battery.o
+ obj-$(CONFIG_BATTERY_BQ27XXX_I2C) += bq27xxx_battery_i2c.o
+ obj-$(CONFIG_BATTERY_BQ27XXX_HDQ) += bq27xxx_battery_hdq.o
 diff --git a/drivers/regulator/Kconfig b/drivers/regulator/Kconfig
-index 39297f7d8..462888772 100644
+index b2201d1bd..13348a721 100644
 --- a/drivers/regulator/Kconfig
 +++ b/drivers/regulator/Kconfig
-@@ -1720,4 +1720,8 @@ config REGULATOR_QCOM_LABIBB
+@@ -1721,4 +1721,8 @@ config REGULATOR_QCOM_LABIBB
  	  boost regulator and IBB can be used as a negative boost regulator
  	  for LCD display panel.
  
@@ -807,7 +949,7 @@ index 3d5a803dc..1bafbf11a 100644
  ccflags-$(CONFIG_REGULATOR_DEBUG) += -DDEBUG
 +obj-$(CONFIG_REGULATOR_APPLE_PMU_PWRSW)    += apple-pmu-pwrsw.o
 diff --git a/drivers/spi/Kconfig b/drivers/spi/Kconfig
-index 823797217..159a59d71 100644
+index 06c740442..16753bc83 100644
 --- a/drivers/spi/Kconfig
 +++ b/drivers/spi/Kconfig
 @@ -1252,6 +1252,10 @@ config SPI_TLE62X0
@@ -849,7 +991,7 @@ index a9b1bc259..f4f860df5 100644
  obj-$(CONFIG_SPI_SLAVE_SYSTEM_CONTROL)	+= spi-slave-system-control.o
 +obj-$(CONFIG_SPI_S5L8940X)    += spi-s5l8940x.o
 diff --git a/drivers/tty/serial/Kconfig b/drivers/tty/serial/Kconfig
-index 28e4beeab..25e0c13e1 100644
+index 7c83e0078..409fd3ce5 100644
 --- a/drivers/tty/serial/Kconfig
 +++ b/drivers/tty/serial/Kconfig
 @@ -238,7 +238,7 @@ config SERIAL_CLPS711X_CONSOLE
@@ -862,10 +1004,10 @@ index 28e4beeab..25e0c13e1 100644
  	help
  	  Support for the on-chip UARTs on the Samsung
 diff --git a/drivers/tty/serial/samsung_tty.c b/drivers/tty/serial/samsung_tty.c
-index 0d184ee2f..1e7a227b4 100644
+index e2cc69ccf..b09daca4f 100644
 --- a/drivers/tty/serial/samsung_tty.c
 +++ b/drivers/tty/serial/samsung_tty.c
-@@ -1896,6 +1896,8 @@ static int s3c24xx_serial_init_port(struct s3c24xx_uart_port *ourport,
+@@ -1890,6 +1890,8 @@ static int s3c24xx_serial_init_port(struct s3c24xx_uart_port *ourport,
  	ret = s3c24xx_serial_enable_baudclk(ourport);
  	if (ret)
  		pr_warn("uart: failed to enable baudclk\n");
@@ -874,7 +1016,7 @@ index 0d184ee2f..1e7a227b4 100644
  
  	/* Keep all interrupts masked and cleared */
  	switch (ourport->info->type) {
-@@ -2537,7 +2539,7 @@ static const struct s3c24xx_serial_drv_data gs101_serial_drv_data = {
+@@ -2531,7 +2533,7 @@ static const struct s3c24xx_serial_drv_data gs101_serial_drv_data = {
  #define GS101_SERIAL_DRV_DATA NULL
  #endif
  
@@ -883,7 +1025,7 @@ index 0d184ee2f..1e7a227b4 100644
  static const struct s3c24xx_serial_drv_data s5l_serial_drv_data = {
  	.info = {
  		.name		= "Apple S5L UART",
-@@ -2563,8 +2565,46 @@ static const struct s3c24xx_serial_drv_data s5l_serial_drv_data = {
+@@ -2557,8 +2559,46 @@ static const struct s3c24xx_serial_drv_data s5l_serial_drv_data = {
  	},
  };
  #define S5L_SERIAL_DRV_DATA (&s5l_serial_drv_data)
@@ -930,7 +1072,7 @@ index 0d184ee2f..1e7a227b4 100644
  #endif
  
  #if defined(CONFIG_ARCH_ARTPEC)
-@@ -2638,6 +2678,8 @@ static const struct of_device_id s3c24xx_uart_dt_match[] = {
+@@ -2632,6 +2672,8 @@ static const struct of_device_id s3c24xx_uart_dt_match[] = {
  		.data = EXYNOS4210_SERIAL_DRV_DATA },
  	{ .compatible = "samsung,exynos5433-uart",
  		.data = EXYNOS5433_SERIAL_DRV_DATA },
@@ -940,7 +1082,7 @@ index 0d184ee2f..1e7a227b4 100644
  		.data = S5L_SERIAL_DRV_DATA },
  	{ .compatible = "samsung,exynos850-uart",
 diff --git a/drivers/usb/dwc2/core.c b/drivers/usb/dwc2/core.c
-index 9919ab725..f0c547b78 100644
+index 368da20ae..877c25c1e 100644
 --- a/drivers/usb/dwc2/core.c
 +++ b/drivers/usb/dwc2/core.c
 @@ -318,7 +318,20 @@ static void dwc2_wait_for_mode(struct dwc2_hsotg *hsotg,
@@ -965,8 +1107,40 @@ index 9919ab725..f0c547b78 100644
  	}
  }
  
+diff --git a/drivers/usb/dwc2/core_intr.c b/drivers/usb/dwc2/core_intr.c
+index 7d3e64180..e84cad0a1 100644
+--- a/drivers/usb/dwc2/core_intr.c
++++ b/drivers/usb/dwc2/core_intr.c
+@@ -301,6 +301,9 @@ static void dwc2_handle_session_req_intr(struct dwc2_hsotg *hsotg)
+ 		hsotg->lx_state);
+ 
+ 	if (dwc2_is_device_mode(hsotg)) {
++#ifdef CONFIG_ARCH_APPLE_S5L
++		bool ended = hsotg->lx_state != DWC2_L0;
++#endif
+ 		if (hsotg->lx_state != DWC2_L0) {
+ 			if (hsotg->in_ppd) {
+ 				ret = dwc2_exit_partial_power_down(hsotg, 0,
+@@ -322,6 +325,17 @@ static void dwc2_handle_session_req_intr(struct dwc2_hsotg *hsotg)
+ 		 * established
+ 		 */
+ 		dwc2_hsotg_disconnect(hsotg);
++#ifdef CONFIG_ARCH_APPLE_S5L
++		/* VBUS is back after the old session ended (not the first
++		 * session at boot, which udc_start set up): no detector calls
++		 * vbus_session() here, so start it ourselves (gadget.c) */
++		if (ended) {
++			void dwc2_s5l_new_session(struct dwc2_hsotg *hsotg);
++
++			dev_info(hsotg->dev, "VBUS back: session request\n");
++			dwc2_s5l_new_session(hsotg);
++		}
++#endif
+ 	} else {
+ 		/* Turn on the port power bit. */
+ 		hprt0 = dwc2_read_hprt0(hsotg);
 diff --git a/drivers/usb/dwc2/gadget.c b/drivers/usb/dwc2/gadget.c
-index e7bf9cc63..f3a0a0b78 100644
+index 324630add..40d7974d5 100644
 --- a/drivers/usb/dwc2/gadget.c
 +++ b/drivers/usb/dwc2/gadget.c
 @@ -3463,6 +3463,19 @@ void dwc2_hsotg_core_init_disconnected(struct dwc2_hsotg *hsotg,
@@ -1072,6 +1246,42 @@ index e7bf9cc63..f3a0a0b78 100644
  		dev_dbg(hsotg->dev, "%s: USBRst\n", __func__);
  		dev_dbg(hsotg->dev, "GNPTXSTS=%08x\n",
  			dwc2_readl(hsotg, GNPTXSTS));
+diff --git a/drivers/usb/dwc2/params.c b/drivers/usb/dwc2/params.c
+index 4d73fae80..97d1d24ff 100644
+--- a/drivers/usb/dwc2/params.c
++++ b/drivers/usb/dwc2/params.c
+@@ -106,6 +106,23 @@ static void dwc2_set_s3c6400_params(struct dwc2_hsotg *hsotg)
+ 	p->phy_utmi_width = 8;
+ }
+ 
++/*
++ * Cascadia: Apple's A5 (iPad mini 1).  Partial power down is entered when the
++ * cable goes (PCGCTL 0x0d: STOPPCLK | PWRCLMP | RSTPDWNMODULE, measured
++ * 2026-10-02) and never left: no wake-up or session-request interrupt arrives
++ * while the core is powered down, so it stayed down when the cable came back
++ * and the host found only a hung pull-up -- full speed, STALLs, GitHub
++ * issue #1.  Keep the core powered and ungated; the session request then
++ * arrives and starts the new session (gadget.c, dwc2_s5l_new_session()).
++ */
++static void dwc2_set_s5l8940x_params(struct dwc2_hsotg *hsotg)
++{
++	struct dwc2_core_params *p = &hsotg->params;
++
++	p->power_down = DWC2_POWER_DOWN_PARAM_NONE;
++	p->no_clock_gating = true;
++}
++
+ static void dwc2_set_socfpga_agilex_params(struct dwc2_hsotg *hsotg)
+ {
+ 	struct dwc2_core_params *p = &hsotg->params;
+@@ -319,6 +336,7 @@ const struct of_device_id dwc2_of_match_table[] = {
+ 	{ .compatible = "lantiq,arx100-usb", .data = &dwc2_set_ltq_ase_params },
+ 	{ .compatible = "lantiq,xrx200-usb", .data = &dwc2_set_ltq_xrx200_params },
+ 	{ .compatible = "lantiq,xrx300-usb", .data = &dwc2_set_ltq_xrx200_params },
++	{ .compatible = "apple,s5l8940x-dwc2", .data = dwc2_set_s5l8940x_params },
+ 	{ .compatible = "snps,dwc2" },
+ 	{ .compatible = "samsung,s3c6400-hsotg",
+ 	  .data = dwc2_set_s3c6400_params },
 diff --git a/drivers/usb/host/ehci-hub.c b/drivers/usb/host/ehci-hub.c
 index 1aee392e8..51ef91773 100644
 --- a/drivers/usb/host/ehci-hub.c
@@ -1122,6 +1332,36 @@ index d7a3c8d13..f12b1f57c 100644
  	unsigned		frame_index_bug:1; /* MosChip (AKA NetMos) */
  	unsigned		need_oc_pp_cycle:1; /* MPC834X port power */
  	unsigned		imx28_write_fix:1; /* For Freescale i.MX28 */
+diff --git a/drivers/video/backlight/Kconfig b/drivers/video/backlight/Kconfig
+index 3614a5d29..361b50ea2 100644
+--- a/drivers/video/backlight/Kconfig
++++ b/drivers/video/backlight/Kconfig
+@@ -451,6 +451,13 @@ config BACKLIGHT_AS3711
+ 	  If you have an Austrian Microsystems AS3711 say Y to enable the
+ 	  backlight driver.
+ 
++config BACKLIGHT_APPLE_PMU_WLED
++	tristate "Apple iPad mini 1 backlight (D1946 PMU white LEDs)"
++	depends on MFD_APPLE_PMU_I2C || COMPILE_TEST
++	help
++	  The iPad mini 1's backlight, driven by the white-LED strings of its
++	  D1946 PMU, as /sys/class/backlight/apple-pmu-wled (0..2047).
++
+ config BACKLIGHT_GPIO
+ 	tristate "Generic GPIO based Backlight Driver"
+ 	depends on GPIOLIB || COMPILE_TEST
+diff --git a/drivers/video/backlight/Makefile b/drivers/video/backlight/Makefile
+index 8fc98f760..050be5fca 100644
+--- a/drivers/video/backlight/Makefile
++++ b/drivers/video/backlight/Makefile
+@@ -29,6 +29,7 @@ obj-$(CONFIG_BACKLIGHT_CLASS_DEVICE)	+= backlight.o
+ obj-$(CONFIG_BACKLIGHT_DA903X)		+= da903x_bl.o
+ obj-$(CONFIG_BACKLIGHT_DA9052)		+= da9052_bl.o
+ obj-$(CONFIG_BACKLIGHT_EP93XX)		+= ep93xx_bl.o
++obj-$(CONFIG_BACKLIGHT_APPLE_PMU_WLED)	+= apple-pmu-wled.o
+ obj-$(CONFIG_BACKLIGHT_GPIO)		+= gpio_backlight.o
+ obj-$(CONFIG_BACKLIGHT_HP680)		+= hp680_bl.o
+ obj-$(CONFIG_BACKLIGHT_HP700)		+= jornada720_bl.o
 diff --git a/fs/hfsplus/Kconfig b/fs/hfsplus/Kconfig
 index 8ce4a33a9..f6666bb90 100644
 --- a/fs/hfsplus/Kconfig
@@ -1146,11 +1386,11 @@ index 9ed20e64b..76acd4da9 100644
 +		attributes.o xattr.o xattr_user.o xattr_security.o xattr_trusted.o \
 +		decmpfs.o
 diff --git a/fs/hfsplus/hfsplus_fs.h b/fs/hfsplus/hfsplus_fs.h
-index 59ce81dca..01964008d 100644
+index 8d78cd3e5..f59131fc9 100644
 --- a/fs/hfsplus/hfsplus_fs.h
 +++ b/fs/hfsplus/hfsplus_fs.h
-@@ -250,6 +250,8 @@ struct hfsplus_inode_info {
- 	spinlock_t open_dir_lock;
+@@ -249,6 +249,8 @@ struct hfsplus_inode_info {
+ 	u32 subfolders;		/* Subfolder count (HFSX only) */
  	loff_t phys_size;
  
 +	struct hfsplus_decmpfs *decmpfs;	/* compressed file (decmpfs.c) */
@@ -1158,7 +1398,7 @@ index 59ce81dca..01964008d 100644
  	struct inode vfs_inode;
  };
  
-@@ -468,6 +470,11 @@ void hfsplus_file_truncate(struct inode *inode);
+@@ -466,6 +468,11 @@ void hfsplus_file_truncate(struct inode *inode);
  
  /* inode.c */
  extern const struct address_space_operations hfsplus_aops;
@@ -1171,10 +1411,10 @@ index 59ce81dca..01964008d 100644
  extern const struct dentry_operations hfsplus_dentry_operations;
  
 diff --git a/fs/hfsplus/super.c b/fs/hfsplus/super.c
-index 979202027..13d139468 100644
+index 8a74ecd8c..f9976af23 100644
 --- a/fs/hfsplus/super.c
 +++ b/fs/hfsplus/super.c
-@@ -92,6 +92,8 @@ struct inode *hfsplus_iget(struct super_block *sb, unsigned long ino)
+@@ -109,6 +109,8 @@ struct inode *hfsplus_iget(struct super_block *sb, unsigned long ino)
  		iget_failed(inode);
  		return ERR_PTR(err);
  	}
@@ -1183,7 +1423,7 @@ index 979202027..13d139468 100644
  
  	unlock_new_inode(inode);
  	return inode;
-@@ -166,6 +168,7 @@ static void hfsplus_evict_inode(struct inode *inode)
+@@ -183,6 +185,7 @@ static void hfsplus_evict_inode(struct inode *inode)
  {
  	hfs_dbg(INODE, "hfsplus_evict_inode: %lu\n", inode->i_ino);
  	truncate_inode_pages_final(&inode->i_data);
@@ -1191,7 +1431,7 @@ index 979202027..13d139468 100644
  	clear_inode(inode);
  	if (HFSPLUS_IS_RSRC(inode)) {
  		HFSPLUS_I(HFSPLUS_I(inode)->rsrc_inode)->rsrc_inode = NULL;
-@@ -631,7 +634,10 @@ static struct inode *hfsplus_alloc_inode(struct super_block *sb)
+@@ -650,7 +653,10 @@ static struct inode *hfsplus_alloc_inode(struct super_block *sb)
  	struct hfsplus_inode_info *i;
  
  	i = alloc_inode_sb(sb, hfsplus_inode_cachep, GFP_KERNEL);
@@ -1204,10 +1444,10 @@ index 979202027..13d139468 100644
  
  static void hfsplus_free_inode(struct inode *inode)
 diff --git a/init/main.c b/init/main.c
-index c4778edae..296545649 100644
+index 79ca15273..2b2550027 100644
 --- a/init/main.c
 +++ b/init/main.c
-@@ -698,6 +698,12 @@ static void __init setup_command_line(char *command_line)
+@@ -670,6 +670,12 @@ static void __init setup_command_line(char *command_line)
  
  static __initdata DECLARE_COMPLETION(kthreadd_done);
  
@@ -1220,7 +1460,7 @@ index c4778edae..296545649 100644
  static noinline void __ref __noreturn rest_init(void)
  {
  	struct task_struct *tsk;
-@@ -709,7 +715,13 @@ static noinline void __ref __noreturn rest_init(void)
+@@ -681,7 +687,13 @@ static noinline void __ref __noreturn rest_init(void)
  	 * the init task will end up wanting to create kthreads, which, if
  	 * we schedule it before we create kthreadd, will OOPS.
  	 */
@@ -1234,7 +1474,7 @@ index c4778edae..296545649 100644
  	/*
  	 * Pin init on the boot CPU. Task migration is not properly working
  	 * until sched_init_smp() has been run. It will set the allowed
-@@ -1277,7 +1289,10 @@ int __init_or_module do_one_initcall(initcall_t fn)
+@@ -1248,7 +1260,10 @@ int __init_or_module do_one_initcall(initcall_t fn)
  	}
  	if (irqs_disabled()) {
  		strlcat(msgbuf, "disabled interrupts ", sizeof(msgbuf));
@@ -1246,7 +1486,7 @@ index c4778edae..296545649 100644
  	}
  	WARN(msgbuf[0], "initcall %pS returned with %s\n", fn, msgbuf);
  
-@@ -1466,6 +1481,70 @@ static int __ref kernel_init(void *unused)
+@@ -1437,6 +1452,70 @@ static int __ref kernel_init(void *unused)
  	 */
  	wait_for_completion(&kthreadd_done);
  
@@ -1317,7 +1557,7 @@ index c4778edae..296545649 100644
  	kernel_init_freeable();
  	/* need to finish all async __init code before freeing the memory */
  	async_synchronize_full();
-@@ -1475,6 +1554,13 @@ static int __ref kernel_init(void *unused)
+@@ -1446,6 +1525,13 @@ static int __ref kernel_init(void *unused)
  	ftrace_free_init_mem();
  	kgdb_free_init_mem();
  	exit_boot_config();
@@ -1331,7 +1571,7 @@ index c4778edae..296545649 100644
  	free_initmem();
  	mark_readonly();
  
-@@ -1492,7 +1578,10 @@ static int __ref kernel_init(void *unused)
+@@ -1463,7 +1549,10 @@ static int __ref kernel_init(void *unused)
  	do_sysctl_args();
  
  	if (ramdisk_execute_command) {
@@ -1344,10 +1584,10 @@ index c4778edae..296545649 100644
  			return 0;
  		pr_err("Failed to execute %s (error %d)\n",
 diff --git a/kernel/fork.c b/kernel/fork.c
-index 22f43721d..eb4f68a52 100644
+index 1f1bb6e34..7952e605e 100644
 --- a/kernel/fork.c
 +++ b/kernel/fork.c
-@@ -2814,7 +2814,14 @@ pid_t kernel_clone(struct kernel_clone_args *args)
+@@ -2869,7 +2869,14 @@ pid_t kernel_clone(struct kernel_clone_args *args)
  		task_unlock(p);
  	}
  
@@ -1362,7 +1602,7 @@ index 22f43721d..eb4f68a52 100644
  
  	/* forking complete and child started to run, tell ptracer */
  	if (unlikely(trace))
-@@ -2825,7 +2832,13 @@ pid_t kernel_clone(struct kernel_clone_args *args)
+@@ -2880,7 +2887,13 @@ pid_t kernel_clone(struct kernel_clone_args *args)
  			ptrace_event_pid(PTRACE_EVENT_VFORK_DONE, pid);
  	}
  
@@ -1376,7 +1616,7 @@ index 22f43721d..eb4f68a52 100644
  	return nr;
  }
  
-@@ -2851,8 +2864,19 @@ pid_t kernel_thread(int (*fn)(void *), void *arg, const char *name,
+@@ -2906,8 +2919,19 @@ pid_t kernel_thread(int (*fn)(void *), void *arg, const char *name,
  /*
   * Create a user mode thread.
   */
@@ -1396,249 +1636,11 @@ index 22f43721d..eb4f68a52 100644
  	struct kernel_clone_args args = {
  		.flags		= ((lower_32_bits(flags) | CLONE_VM |
  				    CLONE_UNTRACED) & ~CSIGNAL),
-diff --git a/drivers/mtd/devices/Kconfig b/drivers/mtd/devices/Kconfig
---- a/drivers/mtd/devices/Kconfig
-+++ b/drivers/mtd/devices/Kconfig
-@@ -206,6 +206,24 @@
- 	  SPI Fast Sequence Mode (FSM) Serial Flash Controller and support
- 	  for a subset of connected Serial Flash devices.
- 
-+config MTD_APPLE_H2FMI
-+	tristate "Apple S5L H2FMI / PPN NAND (read-only)"
-+	depends on ARCH_APPLE_S5L || COMPILE_TEST
-+	help
-+	  Apple's flash controller as it appears on the A5 (S5L8940X/8942X),
-+	  driving the Hynix PPN packages the iPad mini 1 boots iOS from.  The
-+	  package does its own ECC, so this is a plain MTD and not a raw-NAND
-+	  driver.  One MTD per die; four on this board.
-+
-+	  READ ONLY.  The driver's opcode allowlist contains no program and no
-+	  erase, so it cannot damage whatever the NAND already holds -- which
-+	  on an un-restored device is somebody's iOS install.
-+
-+	  Say Y to read the NAND from Linux, for instance to check a dump or
-+	  to mount iOS's own partitions.
-+
-+	  If unsure, say N.
-+
- if MTD_DOCG3
- config BCH_CONST_M
- 	default 14
-diff --git a/drivers/mtd/devices/Makefile b/drivers/mtd/devices/Makefile
---- a/drivers/mtd/devices/Makefile
-+++ b/drivers/mtd/devices/Makefile
-@@ -18,6 +18,7 @@
- obj-$(CONFIG_MTD_BCM47XXSFLASH)	+= bcm47xxsflash.o
- obj-$(CONFIG_MTD_ST_SPI_FSM)    += st_spi_fsm.o
- obj-$(CONFIG_MTD_POWERNV_FLASH)	+= powernv_flash.o
-+obj-$(CONFIG_MTD_APPLE_H2FMI)	+= mtd-apple-h2fmi.o
- 
- 
- CFLAGS_docg3.o			+= -I$(src)
-diff --git a/drivers/gpu/drm/Kconfig b/drivers/gpu/drm/Kconfig
-index 1cb5a4f19..a54282595 100644
---- a/drivers/gpu/drm/Kconfig
-+++ b/drivers/gpu/drm/Kconfig
-@@ -449,6 +449,8 @@ source "drivers/gpu/drm/vboxvideo/Kconfig"
- 
- source "drivers/gpu/drm/lima/Kconfig"
- 
-+source "drivers/gpu/drm/apple-sgx/Kconfig"
-+
- source "drivers/gpu/drm/panfrost/Kconfig"
- 
- source "drivers/gpu/drm/panthor/Kconfig"
-diff --git a/drivers/gpu/drm/Makefile b/drivers/gpu/drm/Makefile
-index 784229d45..2f13b67fe 100644
---- a/drivers/gpu/drm/Makefile
-+++ b/drivers/gpu/drm/Makefile
-@@ -207,6 +207,7 @@ obj-$(CONFIG_DRM_TVE200) += tve200/
- obj-$(CONFIG_DRM_XEN) += xen/
- obj-$(CONFIG_DRM_VBOXVIDEO) += vboxvideo/
- obj-$(CONFIG_DRM_LIMA)  += lima/
-+obj-$(CONFIG_DRM_APPLE_SGX) += apple-sgx/
- obj-$(CONFIG_DRM_PANFROST) += panfrost/
- obj-$(CONFIG_DRM_PANTHOR) += panthor/
- obj-$(CONFIG_DRM_ASPEED_GFX) += aspeed/
-diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
-index bcfa63fb9..c7d7849c2 100644
---- a/drivers/power/supply/Kconfig
-+++ b/drivers/power/supply/Kconfig
-@@ -263,6 +263,22 @@ config MANAGER_SBS
- 	  This driver can also be built as a module. If so, the module will be
- 	  called sbs-manager.
- 
-+config BATTERY_APPLE_HDQ
-+	tristate "Apple iPad mini 1 battery gauge (bq27540 on HDQ over UART)"
-+	depends on ARCH_APPLE_S5L || COMPILE_TEST
-+	help
-+	  The iPad mini 1's bq27540 gas gauge, read over its one-wire HDQ bus
-+	  through UART5 as iOS does it: charge, voltage, current, temperature,
-+	  capacities and cycle count, as the "battery" power supply.
-+
-+config CHARGER_APPLE_PMU
-+	tristate "Apple iPad mini 1 USB input current limit (D1946 PMU)"
-+	depends on MFD_APPLE_PMU_I2C && POWER_SUPPLY
-+	help
-+	  Raises the D1946 PMU's USB input current limit (register 0x3d) the
-+	  way iBEC does, so the iPad mini 1 charges under Linux.  It writes
-+	  nothing until armed through its "armed" module parameter.
-+
- config BATTERY_BQ27XXX
- 	tristate "BQ27xxx battery driver"
- 	help
-diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
-index 8dcb41545..e3c9ca945 100644
---- a/drivers/power/supply/Makefile
-+++ b/drivers/power/supply/Makefile
-@@ -44,6 +44,8 @@ obj-$(CONFIG_BATTERY_WM97XX)	+= wm97xx_battery.o
- obj-$(CONFIG_BATTERY_SBS)	+= sbs-battery.o
- obj-$(CONFIG_CHARGER_SBS)	+= sbs-charger.o
- obj-$(CONFIG_MANAGER_SBS)	+= sbs-manager.o
-+obj-$(CONFIG_BATTERY_APPLE_HDQ)	+= apple-hdq-battery.o
-+obj-$(CONFIG_CHARGER_APPLE_PMU)	+= apple-pmu-charger.o
- obj-$(CONFIG_BATTERY_BQ27XXX)	+= bq27xxx_battery.o
- obj-$(CONFIG_BATTERY_BQ27XXX_I2C) += bq27xxx_battery_i2c.o
- obj-$(CONFIG_BATTERY_BQ27XXX_HDQ) += bq27xxx_battery_hdq.o
-diff --git a/drivers/usb/dwc2/core_intr.c b/drivers/usb/dwc2/core_intr.c
-index 7d3e64180..e84cad0a1 100644
---- a/drivers/usb/dwc2/core_intr.c
-+++ b/drivers/usb/dwc2/core_intr.c
-@@ -301,6 +301,9 @@ static void dwc2_handle_session_req_intr(struct dwc2_hsotg *hsotg)
- 		hsotg->lx_state);
- 
- 	if (dwc2_is_device_mode(hsotg)) {
-+#ifdef CONFIG_ARCH_APPLE_S5L
-+		bool ended = hsotg->lx_state != DWC2_L0;
-+#endif
- 		if (hsotg->lx_state != DWC2_L0) {
- 			if (hsotg->in_ppd) {
- 				ret = dwc2_exit_partial_power_down(hsotg, 0,
-@@ -322,6 +325,17 @@ static void dwc2_handle_session_req_intr(struct dwc2_hsotg *hsotg)
- 		 * established
- 		 */
- 		dwc2_hsotg_disconnect(hsotg);
-+#ifdef CONFIG_ARCH_APPLE_S5L
-+		/* VBUS is back after the old session ended (not the first
-+		 * session at boot, which udc_start set up): no detector calls
-+		 * vbus_session() here, so start it ourselves (gadget.c) */
-+		if (ended) {
-+			void dwc2_s5l_new_session(struct dwc2_hsotg *hsotg);
-+
-+			dev_info(hsotg->dev, "VBUS back: session request\n");
-+			dwc2_s5l_new_session(hsotg);
-+		}
-+#endif
- 	} else {
- 		/* Turn on the port power bit. */
- 		hprt0 = dwc2_read_hprt0(hsotg);
-diff --git a/drivers/usb/dwc2/params.c b/drivers/usb/dwc2/params.c
-index 4d73fae80..97d1d24ff 100644
---- a/drivers/usb/dwc2/params.c
-+++ b/drivers/usb/dwc2/params.c
-@@ -106,6 +106,23 @@ static void dwc2_set_s3c6400_params(struct dwc2_hsotg *hsotg)
- 	p->phy_utmi_width = 8;
- }
- 
-+/*
-+ * Cascadia: Apple's A5 (iPad mini 1).  Partial power down is entered when the
-+ * cable goes (PCGCTL 0x0d: STOPPCLK | PWRCLMP | RSTPDWNMODULE, measured
-+ * 2026-10-02) and never left: no wake-up or session-request interrupt arrives
-+ * while the core is powered down, so it stayed down when the cable came back
-+ * and the host found only a hung pull-up -- full speed, STALLs, GitHub
-+ * issue #1.  Keep the core powered and ungated; the session request then
-+ * arrives and starts the new session (gadget.c, dwc2_s5l_new_session()).
-+ */
-+static void dwc2_set_s5l8940x_params(struct dwc2_hsotg *hsotg)
-+{
-+	struct dwc2_core_params *p = &hsotg->params;
-+
-+	p->power_down = DWC2_POWER_DOWN_PARAM_NONE;
-+	p->no_clock_gating = true;
-+}
-+
- static void dwc2_set_socfpga_agilex_params(struct dwc2_hsotg *hsotg)
- {
- 	struct dwc2_core_params *p = &hsotg->params;
-@@ -319,6 +336,7 @@ const struct of_device_id dwc2_of_match_table[] = {
- 	{ .compatible = "lantiq,arx100-usb", .data = &dwc2_set_ltq_ase_params },
- 	{ .compatible = "lantiq,xrx200-usb", .data = &dwc2_set_ltq_xrx200_params },
- 	{ .compatible = "lantiq,xrx300-usb", .data = &dwc2_set_ltq_xrx200_params },
-+	{ .compatible = "apple,s5l8940x-dwc2", .data = dwc2_set_s5l8940x_params },
- 	{ .compatible = "snps,dwc2" },
- 	{ .compatible = "samsung,s3c6400-hsotg",
- 	  .data = dwc2_set_s3c6400_params },
-diff --git a/drivers/video/backlight/Kconfig b/drivers/video/backlight/Kconfig
-index 3614a5d29..f7e4a140f 100644
---- a/drivers/video/backlight/Kconfig
-+++ b/drivers/video/backlight/Kconfig
-@@ -451,6 +451,13 @@ config BACKLIGHT_AS3711
- 	  If you have an Austrian Microsystems AS3711 say Y to enable the
- 	  backlight driver.
- 
-+config BACKLIGHT_APPLE_PMU_WLED
-+	tristate "Apple iPad mini 1 backlight (D1946 PMU white LEDs)"
-+	depends on MFD_APPLE_PMU_I2C || COMPILE_TEST
-+	help
-+	  The iPad mini 1's backlight, driven by the white-LED strings of its
-+	  D1946 PMU, as /sys/class/backlight/apple-pmu-wled (0..2047).
-+
- config BACKLIGHT_GPIO
- 	tristate "Generic GPIO based Backlight Driver"
- 	depends on GPIOLIB || COMPILE_TEST
-diff --git a/drivers/video/backlight/Makefile b/drivers/video/backlight/Makefile
-index 8fc98f760..050be5fca 100644
---- a/drivers/video/backlight/Makefile
-+++ b/drivers/video/backlight/Makefile
-@@ -29,6 +29,7 @@ obj-$(CONFIG_BACKLIGHT_CLASS_DEVICE)	+= backlight.o
- obj-$(CONFIG_BACKLIGHT_DA903X)		+= da903x_bl.o
- obj-$(CONFIG_BACKLIGHT_DA9052)		+= da9052_bl.o
- obj-$(CONFIG_BACKLIGHT_EP93XX)		+= ep93xx_bl.o
-+obj-$(CONFIG_BACKLIGHT_APPLE_PMU_WLED)	+= apple-pmu-wled.o
- obj-$(CONFIG_BACKLIGHT_GPIO)		+= gpio_backlight.o
- obj-$(CONFIG_BACKLIGHT_HP680)		+= hp680_bl.o
- obj-$(CONFIG_BACKLIGHT_HP700)		+= jornada720_bl.o
-diff --git a/drivers/bluetooth/btbcm.c b/drivers/bluetooth/btbcm.c
-index eef004679..060ddcbb9 100644
---- a/drivers/bluetooth/btbcm.c
-+++ b/drivers/bluetooth/btbcm.c
-@@ -31,6 +31,8 @@
- #define BDADDR_BCM4334B0 (&(bdaddr_t) {{0x00, 0x00, 0x00, 0xb0, 0x34, 0x43}})
- #define BDADDR_BCM4345C5 (&(bdaddr_t) {{0xac, 0x1f, 0x00, 0xc5, 0x45, 0x43}})
- #define BDADDR_BCM43341B (&(bdaddr_t) {{0xac, 0x1f, 0x00, 0x1b, 0x34, 0x43}})
-+#define BDADDR_BCM4334B1_APPLE (&(bdaddr_t) {{0xac, 0x1f, 0x34, 0x43, 0x34, 0x43}})
-+#define BDADDR_BCM4330B1_APPLE (&(bdaddr_t) {{0xac, 0x1f, 0x30, 0x43, 0x30, 0x43}})
- 
- #define BCM_FW_NAME_LEN			64
- #define BCM_FW_NAME_COUNT_MAX		4
-@@ -120,6 +122,11 @@ int btbcm_check_bdaddr(struct hci_dev *hdev)
- 	 *
- 	 * The address AA:AA:AA:AA:AA:AA indicates a BCM43430A1 controller
- 	 * with no configured address.
-+	 *
-+	 * The address 43:34:43:34:1F:AC indicates a BCM4334 running Apple's
-+	 * patchram (iPad mini, iOS's BlueTool), which leaves the address to
-+	 * the host; 43:30:43:30:1F:AC the same for the iPad 3's BCM4330
-+	 * ("BCM4330B1 37.4 MHz Class 1.5 Olympic Mike Module").
- 	 */
- 	if (!bacmp(&bda->bdaddr, BDADDR_BCM20702A0) ||
- 	    !bacmp(&bda->bdaddr, BDADDR_BCM20702A1) ||
-@@ -130,7 +137,9 @@ int btbcm_check_bdaddr(struct hci_dev *hdev)
- 	    !bacmp(&bda->bdaddr, BDADDR_BCM4345C5) ||
- 	    !bacmp(&bda->bdaddr, BDADDR_BCM43430A0) ||
- 	    !bacmp(&bda->bdaddr, BDADDR_BCM43430A1) ||
--	    !bacmp(&bda->bdaddr, BDADDR_BCM43341B)) {
-+	    !bacmp(&bda->bdaddr, BDADDR_BCM43341B) ||
-+	    !bacmp(&bda->bdaddr, BDADDR_BCM4334B1_APPLE) ||
-+	    !bacmp(&bda->bdaddr, BDADDR_BCM4330B1_APPLE)) {
- 		/* Try falling back to BDADDR EFI variable */
- 		if (btbcm_set_bdaddr_from_efi(hdev) != 0) {
- 			bt_dev_info(hdev, "BCM: Using default device address (%pMR)",
 diff --git a/net/bluetooth/hci_event.c b/net/bluetooth/hci_event.c
-index 0bbad90dd..34eeb6dd6 100644
+index f723210c5..c10d381b7 100644
 --- a/net/bluetooth/hci_event.c
 +++ b/net/bluetooth/hci_event.c
-@@ -6224,7 +6224,15 @@ static void hci_le_adv_report_evt(struct hci_dev *hdev, void *data,
+@@ -6376,7 +6376,15 @@ static void hci_le_adv_report_evt(struct hci_dev *hdev, void *data,
  
  		if (info->length <= max_adv_len(hdev)) {
  			rssi = info->data[info->length];
@@ -1656,7 +1658,7 @@ index 0bbad90dd..34eeb6dd6 100644
  					   HCI_ADV_PHY_1M, 0, rssi,
  					   info->data, info->length, false,
 diff --git a/sound/soc/apple/Kconfig b/sound/soc/apple/Kconfig
-index 793f7782e..70a816e90 100644
+index 793f7782e..be3395161 100644
 --- a/sound/soc/apple/Kconfig
 +++ b/sound/soc/apple/Kconfig
 @@ -6,3 +6,17 @@ config SND_SOC_APPLE_MCA
@@ -1689,7 +1691,7 @@ index 1eb8fbef6..75185dfb5 100644
 +snd-soc-apple-s5l-audio-y	:= s5l-audio.o
 +obj-$(CONFIG_SND_SOC_APPLE_S5L_AUDIO)	+= snd-soc-apple-s5l-audio.o
 diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
-index 709284248..b79cfc97c 100644
+index 399dcf3d1..c119288d5 100644
 --- a/sound/soc/codecs/Kconfig
 +++ b/sound/soc/codecs/Kconfig
 @@ -762,6 +762,23 @@ config SND_SOC_CS35L32
@@ -1717,7 +1719,7 @@ index 709284248..b79cfc97c 100644
  	tristate "Cirrus Logic CS35L33 CODEC"
  	depends on I2C
 diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
-index 54cbc3fea..afd58747c 100644
+index 47c621b3a..4464e7547 100644
 --- a/sound/soc/codecs/Makefile
 +++ b/sound/soc/codecs/Makefile
 @@ -63,6 +63,8 @@ snd-soc-cros-ec-codec-y := cros_ec_codec.o
@@ -1729,7 +1731,7 @@ index 54cbc3fea..afd58747c 100644
  snd-soc-cs35l33-y := cs35l33.o
  snd-soc-cs35l34-y := cs35l34.o
  snd-soc-cs35l35-y := cs35l35.o
-@@ -470,6 +472,8 @@ obj-$(CONFIG_SND_SOC_CROS_EC_CODEC)	+= snd-soc-cros-ec-codec.o
+@@ -471,6 +473,8 @@ obj-$(CONFIG_SND_SOC_CROS_EC_CODEC)	+= snd-soc-cros-ec-codec.o
  obj-$(CONFIG_SND_SOC_CS_AMP_LIB)	+= snd-soc-cs-amp-lib.o
  obj-$(CONFIG_SND_SOC_CS_AMP_LIB_TEST)	+= snd-soc-cs-amp-lib-test.o
  obj-$(CONFIG_SND_SOC_CS35L32)	+= snd-soc-cs35l32.o

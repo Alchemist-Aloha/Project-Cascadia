@@ -16,7 +16,7 @@ anything any more: dts, config, patches, the rootfs overlay and the boot chain l
 
 ```bash
 ./cascadia a5 doctor      # what this machine is missing
-./cascadia a5 kernel      # clone Linux pinned at v6.12 into build/linux
+./cascadia a5 kernel      # clone Linux pinned at v6.12.120 into build/linux
 ./cascadia a5 rootfs      # build Alpine armhf for the initramfs
 ./cascadia a5 build       # dtb + kernel + output/staging-bundle.bin
 ./cascadia a5 firmware    # iBSS/iBEC from your own IPSW

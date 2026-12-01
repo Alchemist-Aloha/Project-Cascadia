@@ -903,11 +903,12 @@ cmd_build() {
         || [ ! -x "$ROOT/build/initramfs-root/usr/lib/bluetooth/bluetoothd" ] \
         || [ ! -s "$ROOT/build/initramfs-root/etc/netconfig" ] \
         || [ ! -x "$ROOT/build/initramfs-root/usr/bin/aplay" ] \
-        || [ ! -x "$ROOT/build/initramfs-root/sbin/mke2fs" ]; then
+        || [ ! -x "$ROOT/build/initramfs-root/sbin/mke2fs" ] \
+        || [ ! -s "$ROOT/build/initramfs-root/lib/firmware/regulatory.db" ]; then
         bash "$ROOT/scripts/add-base-packages.sh" >/dev/null \
             || fail "could not add the base packages (scripts/add-base-packages.sh)"
     fi
-    note "ok: iw, wpa_supplicant, fbkeyboard, bluez, dbus, alsa-utils, e2fsprogs, NFS RPC configuration"
+    note "ok: iw, wpa_supplicant, fbkeyboard, bluez, dbus, alsa-utils, e2fsprogs, wireless-regdb, NFS RPC configuration"
     make_overlay
 
     say "3/6 kernel"
@@ -1106,7 +1107,7 @@ the GPU's pack, ssh keys and the device's host key are made on the user's
 own computer and go into the image there.
 
 - linux-boot.bin, zImage-dtb -- the loader and the kernel (GPL-2.0: Linux
-  v6.12 with this repository's patches at $rev)
+  v6.12.120 with this repository's patches at $rev)
 - nand-linux-boot.bin, nand-zImage-dtb -- the same kernel for a NAND install
   (root on the LwVM volume "Linux", the PPN driver's write gates for it only)
 - cascadia.deb -- the iOS app that starts Linux from the NAND (armv7, iOS 8;

@@ -43,7 +43,7 @@ TREE="$ROOT/build/initramfs-root"
 
 bash "$ROOT/scripts/add-apk-packages.sh" \
     nfs-utils libtirpc-conf busybox-static iw wpa_supplicant fbkeyboard font-dejavu bluez dbus \
-    alsa-utils i2c-tools e2fsprogs
+    alsa-utils i2c-tools e2fsprogs wireless-regdb
 [ -s "$TREE/etc/netconfig" ] || {
     echo "missing /etc/netconfig: libtirpc-conf was not installed" >&2
     exit 1

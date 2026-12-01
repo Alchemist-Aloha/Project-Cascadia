@@ -164,7 +164,7 @@ IPSW, your ssh key, the iPad's host key, the NFS root's address --, which
 here, `build` builds the kernel too.
 
 ```bash
-./cascadia a5 kernel        # shallow clone of Linux, pinned to v6.12
+./cascadia a5 kernel        # shallow clone of Linux, pinned to v6.12.120 (stable)
 ./cascadia a5 rootfs        # Alpine armhf + the boot scripts + dropbear + mount.nfs
 ./cascadia a5 build         # dtb + kernel + the bundle
 ```
@@ -176,7 +176,7 @@ the pinned address — a build that skips any of them fails here rather than on
 the device. `./cascadia a5 doctor` says what this machine is missing, at any
 point.
 
-Noise you can ignore on a first run: git warns that the annotated `v6.12` tag
+Noise you can ignore on a first run: git warns that the annotated `v6.12.120` tag
 "is not a commit", and docker may say the legacy builder is deprecated
 (`pacman -S docker-buildx` silences that one).
 

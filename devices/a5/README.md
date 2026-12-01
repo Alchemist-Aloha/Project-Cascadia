@@ -726,7 +726,7 @@ happens inside the build image.  Verified on macOS/arm64 and Arch Linux/x86_64.
 git clone https://github.com/rzxvx/Project-Cascadia.git
 cd Project-Cascadia
 ./cascadia a5 doctor     # says what this machine is missing
-./cascadia a5 kernel     # clone Linux, pinned to v6.12
+./cascadia a5 kernel     # clone Linux, pinned to v6.12.120 (stable)
 ./cascadia a5 rootfs     # build the Alpine armhf rootfs for the initramfs
 ./cascadia a5 build      # dtb + kernel + output/staging-bundle.bin
 ```

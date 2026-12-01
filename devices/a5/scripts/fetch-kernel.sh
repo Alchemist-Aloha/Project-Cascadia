@@ -16,8 +16,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TREE="$ROOT/build/linux"
-KERNEL_TAG="${KERNEL_TAG:-v6.12}"
-KERNEL_URL="${KERNEL_URL:-https://github.com/torvalds/linux.git}"
+KERNEL_TAG="${KERNEL_TAG:-v6.12.120}"
+KERNEL_URL="${KERNEL_URL:-https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git}"
 
 fail() { echo "error: $*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }

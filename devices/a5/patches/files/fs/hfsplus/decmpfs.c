@@ -126,8 +126,6 @@ static struct inode *decmpfs_rsrc_inode(struct inode *inode)
 		return ERR_PTR(-ENOMEM);
 	hip = HFSPLUS_I(rsrc);
 	rsrc->i_ino = inode->i_ino;
-	INIT_LIST_HEAD(&hip->open_dir_list);
-	spin_lock_init(&hip->open_dir_lock);
 	mutex_init(&hip->extents_lock);
 	hip->extent_state = 0;
 	hip->flags = 0;

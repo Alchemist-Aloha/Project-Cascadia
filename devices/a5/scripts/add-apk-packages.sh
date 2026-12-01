@@ -73,6 +73,6 @@ echo "==> ok: $checked ARM binaries"
 echo "==> installing into $TREE"
 ( cd "$EX" && find . \( -type f -o -type l \) -print | while read -r f; do
     mkdir -p "$TREE/$(dirname "$f")"
-    cp -a "$f" "$TREE/$f"
+    cp -a --remove-destination "$f" "$TREE/$f"   # mount.nfs is r-s--x--x: unlink, not overwrite
 done )
 echo "==> done.  Rebuild to embed:  ./cascadia a5 build"
