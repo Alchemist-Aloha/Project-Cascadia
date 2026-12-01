@@ -1,8 +1,10 @@
-FemtoVG 0.28.0's fragment shader for the A5's SGX543MP2 (Mesa's sgx driver).
+FemtoVG 0.28.0's shaders for the A5's SGX543MP2 (Mesa's sgx driver).
 
 The sgx compiler has no real control flow yet: both sides of a branch run
-for every pixel, so code behind a uniform that is never set still costs.
-Measured with SGX_DEBUG=fps,sync, the panel redrawing at full speed:
+for every pixel, so code behind a uniform that is never set still costs;
+a program without branches it cannot flatten, gl_FragCoord or wide
+varyings it works out in F16, two lanes an instruction.  Measured with
+SGX_DEBUG=fps,sync, the panel redrawing at full speed:
 
 - the rounded scissor (scissorRadius > 0) is compiled only under
   ROUNDED_SCISSOR, which nothing defines: Slint scissors with rectangles
@@ -10,12 +12,36 @@ Measured with SGX_DEBUG=fps,sync, the panel redrawing at full speed:
   a frame on the GPU.
 - glyph draws skip strokeMask(): the glyph path never uses strokeAlpha
   (only its discard, which strokeThr -1 never takes).  Home 40 -> 35 ms.
+- the scissor as four distances to its edges, worked out per vertex
+  (the vertex shader reads frag[], the same uniform): each is affine, so
+  interpolated exactly, and small where it matters, near an edge, where
+  F16 holds it well -- fpos itself in F16 is half a pixel off at 1024.
+  The fragment shader is left min, clamp and a product: F16's.
+- an image paint's transfer (sRGB <-> linear) compiled only under
+  IMAGE_TRANSFER: only a layer whose filter chain is that conversion sets
+  it, and Slint draws no layers.  TextureCopyUnclipped 207 -> 44
+  instructions.
+
+With the driver's F16 selects (texType, glyphTextureType, those of a
+uniform worked out by the draw): glyphs 63 -> 14 instructions, copies
+207 -> 24.  Without SGX_DEBUG=sync, Kernel page 14 -> 27 fps, Home and
+Terminal 19 -> 31 (there the display's every other frame: the GPU's part
+12 ms, the panel's CPU 13).
 
     tools/desktop/cascadia-panel/build.sh applies it to the crate.
 
+diff --color -ru -x .applied.patch -x target femtovg-orig/src/renderer/opengl/main-fs.glsl femtovg-sgx/src/renderer/opengl/main-fs.glsl
 --- a/src/renderer/opengl/main-fs.glsl
 +++ b/src/renderer/opengl/main-fs.glsl
-@@ -72,11 +72,13 @@
+@@ -44,6 +44,7 @@
+ 
+ varying vec2 ftcoord;
+ varying vec2 fpos;
++varying vec4 fscissor;
+ 
+  #define SHADER_TYPE_FillGradient 0
+  #define SHADER_TYPE_FillImage 1
+@@ -72,15 +73,18 @@
  
  // Scissoring
  float scissorMask(vec2 p) {
@@ -27,9 +53,27 @@ Measured with SGX_DEBUG=fps,sync, the panel redrawing at full speed:
      }
 +#endif
  
-     vec2 sc = (abs((scissorMat * vec3(p,1.0)).xy) - scissorExt);
-     sc = vec2(0.5,0.5) - sc * scissorScale;
-@@ -424,7 +426,7 @@
+-    vec2 sc = (abs((scissorMat * vec3(p,1.0)).xy) - scissorExt);
+-    sc = vec2(0.5,0.5) - sc * scissorScale;
+-    return clamp(sc.x,0.0,1.0) * clamp(sc.y,0.0,1.0);
++    // 0.5 - (|pt| - ext) * scale, with |pt| as the min of the vertex
++    // shader's two distances an axis
++    vec2 sc = clamp(min(fscissor.xy, fscissor.zw), 0.0, 1.0);
++    return sc.x * sc.y;
+ }
+ 
+ #ifdef CLIP_MASK
+@@ -318,7 +322,9 @@
+ vec4 paintTexel(vec4 color) {
+     if (texType == 1) color = vec4(color.xyz * color.w, color.w);
+     if (texType == 2) color = vec4(color.x);
++#ifdef IMAGE_TRANSFER
+     if (imageTransfer != 0) color = floor(transferColor(color, imageTransfer == 1) * 255.0 + 0.5) / 255.0;
++#endif
+     // Apply color tint and alpha.
+     return color * innerCol;
+ }
+@@ -424,7 +430,7 @@
  
  #ifdef EDGE_AA
      float strokeAlpha = 1.0;
@@ -38,3 +82,25 @@ Measured with SGX_DEBUG=fps,sync, the panel redrawing at full speed:
      strokeAlpha = strokeMask();
      if (strokeAlpha < strokeThr) discard;
  #endif
+diff --color -ru -x .applied.patch -x target femtovg-orig/src/renderer/opengl/main-vs.glsl femtovg-sgx/src/renderer/opengl/main-vs.glsl
+--- a/src/renderer/opengl/main-vs.glsl
++++ b/src/renderer/opengl/main-vs.glsl
+@@ -7,9 +7,18 @@
+ varying vec2 ftcoord;
+ varying vec2 fpos;
+ 
++// The fragment shader's uniforms; the scissor's matrix (0..2), extent and
++// scale (8). The scissor as four distances to its edges, each affine in the
++// vertex so interpolated exactly: F16 holds them well where they are small,
++// near the edges, and the fragment shader takes their min (scissorMask).
++uniform vec4 frag[16];
++varying vec4 fscissor;
++
+ void main(void) {
+     ftcoord = tcoord;
+     fpos = vertex;
++    vec2 sp = (mat3(frag[0].xyz, frag[1].xyz, frag[2].xyz) * vec3(vertex, 1.0)).xy;
++    fscissor = vec4(frag[8].xy - sp, frag[8].xy + sp) * frag[8].zwzw + 0.5;
+ 
+     gl_Position = vec4(2.0 * vertex.x / viewSize.x - 1.0, 1.0 - 2.0 * vertex.y / viewSize.y, 0, 1);
+ }
