@@ -43,6 +43,8 @@ msg "P105: stage2 on $ROOTTYPE root"
 # than in stage 1 because it is a property of the system that booted, not of
 # choosing which one to boot.
 hostname -F /etc/hostname 2>/dev/null || hostname p105 2>/dev/null || true
+# the name resolves locally, or programs that look themselves up stall on DNS
+grep -qw "$(hostname)" /etc/hosts 2>/dev/null || echo "127.0.1.1	$(hostname)" >> /etc/hosts 2>/dev/null
 
 # The time zone, for everything started from here (the desktop's clock):
 # /etc/localtime is the build machine's zone (./cascadia's local layer).
@@ -317,7 +319,8 @@ if command -v ntpd >/dev/null 2>&1; then
         while [ $n -lt 60 ]; do
             if ip route 2>/dev/null | grep -q "^default" && ntpd -n -q -p pool.ntp.org >/dev/null 2>&1; then
                 echo "P105: clock set by NTP: $(date)" > /dev/kmsg
-                exit 0
+                # and kept: the crystal drifts over a long uptime
+                exec ntpd -n -p pool.ntp.org
             fi
             n=$((n + 1)); sleep 10
         done' </dev/null >/dev/null 2>&1 &
@@ -331,6 +334,22 @@ if [ -e /etc/bluetooth/auto ] && [ -x /usr/bin/bluetooth ]; then
     setsid /usr/bin/bluetooth on >/tmp/bluetooth.log 2>&1 </dev/null &
     msg "P105: Bluetooth -- starting (/tmp/bluetooth.log)"
 fi
+
+# -------------------------------------------------------------- logging ---
+# A system log in a 256 KiB RAM ring (logread), kernel messages into it:
+# nothing written to the NAND.  The boot above ran with every kernel
+# message on the consoles (loglevel=8 ignore_loglevel, for bring-up); from
+# here only warnings and worse reach them, and dmesg still has all of it.
+# Foreground, with fds of their own: PID 1 has no stdin/out/err, and a
+# syslogd that daemonized from here lost its socket and spun a core
+# (2026-12-01).  klogd waits for /dev/log, or it logs to nowhere.
+if command -v syslogd >/dev/null 2>&1; then
+    setsid sh -c 'syslogd -n -C256 & n=0
+        while [ ! -S /dev/log ] && [ $n -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+        exec klogd -n' </dev/null >/dev/null 2>&1 &
+fi
+echo N > /sys/module/printk/parameters/ignore_loglevel 2>/dev/null
+dmesg -n 4 2>/dev/null
 
 # ------------------------------------------------------------ the desktop ---
 # The Wayland desktop (labwc, tools/desktop/labwc) on the glass at the end of
