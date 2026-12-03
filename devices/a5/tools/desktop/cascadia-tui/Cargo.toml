@@ -1,0 +1,26 @@
+[package]
+name = "cascadia-tui"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# crossterm (its default backend): over ssh, or on a Linux console
+ratatui = "0.30"
+libc = "0.2"
+# --gpu: straight to DRM/KMS, GLES2 through Mesa's GBM/EGL (the SGX)
+drm = "0.14"
+gbm = { version = "0.18", default-features = false, features = ["drm-support"] }
+glutin = { version = "0.32", default-features = false, features = ["egl"] }
+raw-window-handle = "0.6"
+glow = "0.18"
+fontdue = "0.9"
+# the Chat page: Matrix's client-server API (rustls, its own roots)
+ureq = { version = "3", features = ["json"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"
