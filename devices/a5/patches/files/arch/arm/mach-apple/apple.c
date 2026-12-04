@@ -25,7 +25,6 @@
 #include "p105_fb_dbg.h"
 
 extern bool early_boot_irqs_disabled;
-extern pid_t user_mode_thread(int (*fn)(void *), void *arg, unsigned long flags);
 void apple_aic1_quiesce(void);
 void apple_aic1_enable(void);
 void apple_aic1_arm_cpu0(void);
@@ -199,6 +198,24 @@ void apple_aic1_arm_cpu0(void)
 	}
 }
 
+/*
+ * init's thread, as upstream rest_init() makes it (kernel_clone with
+ * CLONE_VM | CLONE_UNTRACED), plus the caller's flags.  Not user_mode_thread():
+ * since 7.3 that marks a usermode helper (.umh), whose copy_fs() takes
+ * userspace_init_fs -- still NULL this early, so init's fork faulted.
+ */
+static pid_t apple_spawn_init(int (*fn)(void *), void *arg, unsigned long flags)
+{
+	struct kernel_clone_args args = {
+		.flags		= (flags | CLONE_VM | CLONE_UNTRACED) & ~CSIGNAL,
+		.exit_signal	= flags & CSIGNAL,
+		.fn		= fn,
+		.fn_arg		= arg,
+	};
+
+	return kernel_clone(&args);
+}
+
 struct apple_spawn_args {
 	int (*fn)(void *);
 	void *arg;
@@ -211,7 +228,7 @@ static void __noclone noinline apple_spawn_fn(void *a)
 {
 	struct apple_spawn_args *s = a;
 
-	s->pid = user_mode_thread(s->fn, s->arg, s->flags);
+	s->pid = apple_spawn_init(s->fn, s->arg, s->flags);
 }
 
 static noinline pid_t apple_spawn_on_alt_stack(int (*fn)(void *), void *arg,
@@ -276,7 +293,7 @@ pid_t __init apple_s5l_rest_spawn_init(int (*fn)(void *), void *arg,
 
 	p105_fb_dbg("umt_go");
 	flags |= CLONE_FILES;
-	pid = user_mode_thread(fn, arg, flags);
+	pid = apple_spawn_init(fn, arg, flags);
 	p105_fb_dbg("umt_ret");
 	p105_fb_dbg_hex("pid", (unsigned long)pid);
 
