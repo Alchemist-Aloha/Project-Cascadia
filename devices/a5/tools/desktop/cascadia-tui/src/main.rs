@@ -13,6 +13,7 @@ mod sys;
 mod app;
 mod gpu;
 mod matrix;
+mod miniflux;
 
 use app::{App, Ev};
 use ratatui::crossterm::event::{self, Event, KeyEventKind, MouseButton, MouseEventKind};
@@ -48,7 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // /tmp/tui.rgba (RGBA, the screen's size), to check it remotely
             if let Ok(req) = std::fs::read_to_string("/tmp/tui-snap") {
                 let _ = std::fs::remove_file("/tmp/tui-snap");
-                if let Some(p) = req.trim().parse::<usize>().ok().filter(|p| (1..=11).contains(p)) {
+                if let Some(p) = req.trim().parse::<usize>().ok().filter(|p| (1..=app::PAGE_COUNT).contains(p)) {
                     app.goto(p - 1);
                 }
                 term.backend_mut().snap = true;

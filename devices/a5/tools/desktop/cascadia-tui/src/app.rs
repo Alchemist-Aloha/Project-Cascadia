@@ -18,10 +18,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
+#[path = "reader.rs"]
+mod reader;
+use reader::{Reader, ReaderAction};
+
 const TERM_LINES: usize = 500;
-const PAGES: [&str; 11] = ["Home", "WiFi", "BT", "iOS", "Pkgs", "Sys", "Term", "Kern", "Sens", "Set", "Chat"];
-const TITLES: [&str; 11] = ["Home", "Wi-Fi", "Bluetooth", "iOS", "Packages", "System", "Terminal", "Kernel", "Sensors", "Settings", "Matrix"];
+const PAGES: [&str; 12] = ["Home", "WiFi", "BT", "iOS", "Pkgs", "Sys", "Term", "Kern", "Sens", "Set", "Chat", "RSS"];
+pub(crate) const PAGE_COUNT: usize = PAGES.len();
+const TITLES: [&str; PAGES.len()] = ["Home", "Wi-Fi", "Bluetooth", "iOS", "Packages", "System", "Terminal", "Kernel", "Sensors", "Settings", "Matrix", "Miniflux"];
 const CHAT: usize = 10;
+const RSS: usize = 11;
 const ROOM_MSGS: usize = 1000;
 const SENSOR_MS: [u64; 6] = [100, 250, 500, 1000, 2000, 5000];
 
@@ -125,6 +131,7 @@ enum Act {
     MxLogout,
     MxRoom(usize),
     MxOlder,
+    Reader(ReaderAction),
 }
 
 /// An on-screen key.
@@ -166,6 +173,8 @@ enum Input {
     MxServer,
     MxUser,
     MxPass,
+    RssServer,
+    RssKey,
 }
 
 enum JobMsg {
@@ -185,7 +194,7 @@ pub struct App {
     nets: Vec<(String, String)>,
     devs: Vec<(String, String)>,
     pkgs: Vec<(String, String)>,
-    sel: [usize; 11],
+    sel: [usize; PAGES.len()],
     input: Option<(Input, String)>,
     pkg: String,
     prev_cpu: Vec<(u64, u64)>,
@@ -215,6 +224,7 @@ pub struct App {
     pub reconfigure: bool,
     conf: Option<std::path::PathBuf>,
     mx: Mx,
+    reader: Reader,
     // the on-screen Ctrl and Alt: for the next key, as Shift
     ctrl: bool,
     alt: bool,
@@ -274,7 +284,7 @@ impl App {
             nets: vec![],
             devs: vec![],
             pkgs: vec![],
-            sel: [0; 11],
+            sel: [0; PAGES.len()],
             input: None,
             pkg: String::new(),
             prev_cpu: cpu_times(&std::fs::read_to_string("/proc/stat").unwrap_or_default()),
@@ -301,6 +311,7 @@ impl App {
             settings,
             reconfigure: true,
             mx: Mx::new(&text),
+            reader: Reader::new(&text),
             conf,
             ctrl: false,
             alt: false,
@@ -324,11 +335,10 @@ impl App {
         self.save_conf();
     }
 
-    /// Everything kept into the config file: the settings, the Matrix
-    /// account (its token too: root's alone), on the NAND when it returns.
+    /// Settings and the Matrix and Miniflux credentials, in one private file.
     fn save_conf(&self) {
         if let Some(p) = &self.conf {
-            let _ = write_durably(p, &(self.settings.text() + &self.mx.text()));
+            let _ = write_durably(p, &(self.settings.text() + &self.mx.text() + &self.reader.text()));
         }
     }
 
@@ -371,6 +381,14 @@ impl App {
         while let Ok(e) = self.mx.rx.try_recv() {
             self.mx_event(e);
             self.dirty = true;
+        }
+        let (changed, save) = self.reader.poll();
+        self.dirty |= changed;
+        if save {
+            self.save_conf();
+            if self.page == RSS {
+                self.reader.enter();
+            }
         }
         while let Ok(m) = self.rx.try_recv() {
             match m {
@@ -441,6 +459,9 @@ impl App {
                 self.page = p;
                 self.scroll = 0;
                 self.input = None;
+                if p == RSS {
+                    self.reader.enter();
+                }
                 // with the on-screen keyboard, the pages that are typed into
                 // open with their field (and the keyboard)
                 if self.osk {
@@ -453,6 +474,10 @@ impl App {
                                 .into_iter()
                                 .find(|f| f.1.is_empty())
                                 .map(|f| (f.0, String::new()));
+                        }
+                        RSS if self.reader.can_setup() => {
+                            let kind = if self.reader.server.is_empty() { Input::RssServer } else { Input::RssKey };
+                            self.input = Some((kind, String::new()));
                         }
                         _ => {}
                     }
@@ -468,6 +493,7 @@ impl App {
                 let init = match k {
                     Input::Pkg => self.pkg.clone(),
                     Input::Filter => self.kfilter.clone(),
+                    Input::RssServer => self.reader.server.clone(),
                     _ => String::new(),
                 };
                 // a password for the selected network; none selected: its name first
@@ -530,6 +556,22 @@ impl App {
                 self.save_conf();
             }
             Act::MxOlder => self.mx_older(),
+            Act::Reader(ReaderAction::Connect) => {
+                if self.reader.can_setup() {
+                    match self.input.take() {
+                        Some((kind @ (Input::RssServer | Input::RssKey), text)) => self.submit(kind, text),
+                        _ => {
+                            let kind = if self.reader.server.is_empty() { Input::RssServer } else { Input::RssKey };
+                            self.act(Act::Input(kind));
+                        }
+                    }
+                }
+            }
+            Act::Reader(action) => {
+                if self.reader.act(action) {
+                    self.save_conf();
+                }
+            }
             Act::Keyboard => {
                 self.kbd_shown = !self.kbd_shown;
                 if !self.kbd_shown {
@@ -700,6 +742,7 @@ impl App {
                 }
                 b
             }
+            RSS => self.reader.buttons(),
             _ => vec![],
         };
         if self.job.is_some() {
@@ -723,7 +766,9 @@ impl App {
     }
 
     fn scroll_by(&mut self, d: i32) {
-        if let Some(l) = self.list() {
+        if self.page == RSS {
+            self.reader.scroll(d);
+        } else if let Some(l) = self.list() {
             let n = l.len();
             let s = &mut self.sel[self.page];
             *s = (*s as i32 + d).clamp(0, n.saturating_sub(1) as i32) as usize;
@@ -783,6 +828,8 @@ impl App {
             KeyCode::Char(c @ '1'..='9') => self.act(Act::Page(c as usize - '1' as usize)),
             KeyCode::Char('0') => self.act(Act::Page(9)),
             KeyCode::Char('M') => self.act(Act::Page(CHAT)),
+            KeyCode::Char('R') => self.act(Act::Page(RSS)),
+            KeyCode::Esc if self.page == RSS => self.act(Act::Reader(ReaderAction::Back)),
             KeyCode::Right | KeyCode::Tab => self.act(Act::Page((self.page + 1) % PAGES.len())),
             KeyCode::Left | KeyCode::BackTab => self.act(Act::Page((self.page + PAGES.len() - 1) % PAGES.len())),
             KeyCode::Up => self.scroll_by(-1),
@@ -833,6 +880,13 @@ impl App {
                 self.mx.pass = text;
                 self.act(Act::MxLogin);
             }
+            Input::RssServer if self.reader.can_setup() => {
+                if self.reader.set_server(&text) {
+                    self.save_conf();
+                    self.input = Some((Input::RssKey, String::new()));
+                }
+            }
+            Input::RssKey => self.reader.connect(&text),
             Input::WifiPass if !self.wifi_target.is_empty() => {
                 // no password: an open network
                 let ssid = self.wifi_target.clone();
@@ -883,7 +937,9 @@ impl App {
             7 => self.draw_kernel(f, page),
             8 => self.draw_sensors(f, page),
             9 => self.draw_settings(f, page),
-            _ => self.draw_chat(f, page),
+            CHAT => self.draw_chat(f, page),
+            RSS => self.reader.draw(f, page, &mut self.hits),
+            _ => unreachable!(),
         }
         if let Some(o) = out {
             self.draw_output(f, o, "Output");
@@ -923,7 +979,11 @@ impl App {
     }
 
     fn tab(i: usize) -> String {
-        let key = if i == CHAT { "M".to_string() } else { ((i + 1) % 10).to_string() };
+        let key = match i {
+            CHAT => 'M',
+            RSS => 'R',
+            _ => char::from(b'0' + ((i + 1) % 10) as u8),
+        };
         format!(" {key} {} ", PAGES[i])
     }
 
@@ -1002,8 +1062,10 @@ impl App {
                 Input::MxServer => "Matrix server (e.g. matrix.org)".into(),
                 Input::MxUser => "user name".into(),
                 Input::MxPass => "password".into(),
+                Input::RssServer => "Miniflux server URL".into(),
+                Input::RssKey => "Miniflux API key".into(),
             };
-            let shown = if matches!(k, Input::WifiPass | Input::MxPass) { "•".repeat(t.chars().count()) } else { t.clone() };
+            let shown = if matches!(k, Input::WifiPass | Input::MxPass | Input::RssKey) { "•".repeat(t.chars().count()) } else { t.clone() };
             let line = format!(" {what}: {shown}");
             let cx = r.x + line.chars().count() as u16;
             f.set_cursor_position((cx.min(r.x + r.width - 1), r.y + r.height - 1));
