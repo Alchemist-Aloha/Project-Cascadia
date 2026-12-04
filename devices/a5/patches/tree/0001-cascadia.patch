@@ -325,7 +325,7 @@ index 1ac26fc2e..9bde1a9fc 100644
  	  To compile this driver as a module, choose M here: the
  	  module will be called himax_hx83112b.
  
-+config TOUCHSCREEN_APPLE_Z2
++config TOUCHSCREEN_APPLE_Z2_SPI
 +	tristate "Apple Z2 multi-touch (Cypress/Broadcom) via SPI"
 +	depends on SPI && OF
 +	select INPUT_MT
@@ -339,7 +339,7 @@ index 82bc837ca..c4602d435 100644
  obj-$(CONFIG_TOUCHSCREEN_IQS7211)	+= iqs7211.o
  obj-$(CONFIG_TOUCHSCREEN_ZINITIX)	+= zinitix.o
  obj-$(CONFIG_TOUCHSCREEN_HIMAX_HX83112B)	+= himax_hx83112b.o
-+obj-$(CONFIG_TOUCHSCREEN_APPLE_Z2)    += apple-z2.o
++obj-$(CONFIG_TOUCHSCREEN_APPLE_Z2_SPI)    += apple-z2.o
 diff --git a/drivers/irqchip/Kconfig b/drivers/irqchip/Kconfig
 index 5d5b3cf38..b6d8ae917 100644
 --- a/drivers/irqchip/Kconfig

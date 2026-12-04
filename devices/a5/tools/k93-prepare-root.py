@@ -46,7 +46,7 @@ for applet in ['sh', 'mount', 'mkdir', 'setsid', 'uname', 'sleep', 'ls', 'cat', 
 shutil.copyfile(ROOT / 'rootfs/k93/init', rootfs / 'init')
 (rootfs / 'init').chmod(0o755)
 # Preserve upstream trim/dependencies while disabling unverified peripherals.
-disabled = set('MTD MTD_APPLE_H2FMI DRM_APPLE_SGX BATTERY_APPLE_HDQ BACKLIGHT_APPLE_PMU_WLED MFD_APPLE_PMU_I2C REGULATOR_APPLE_PMU_PWRSW TOUCHSCREEN_APPLE_Z2 USB_EHCI_HCD USB_EHCI_HCD_PLATFORM BRCMFMAC BRCMFMAC_USB BT BLK_DEV_NBD HFSPLUS_FS'.split())
+disabled = set('MTD MTD_APPLE_H2FMI DRM_APPLE_SGX BATTERY_APPLE_HDQ BACKLIGHT_APPLE_PMU_WLED MFD_APPLE_PMU_I2C REGULATOR_APPLE_PMU_PWRSW TOUCHSCREEN_APPLE_Z2_SPI USB_EHCI_HCD USB_EHCI_HCD_PLATFORM BRCMFMAC BRCMFMAC_USB BT BLK_DEV_NBD HFSPLUS_FS'.split())
 lines = ['# Generated K93 RAM-only config from the pinned upstream P105 fragment.']
 for line in (ROOT / 'config/p105ap.config').read_text().splitlines():
     match = re.match(r'CONFIG_(\w+)=', line)
