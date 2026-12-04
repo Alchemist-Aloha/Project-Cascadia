@@ -8,7 +8,9 @@
 #define BOOT_WDT_BASE 0x3F103020
 #endif
 #ifndef BOOT_STACK_TOP
-#define BOOT_STACK_TOP 0x8000F000
+/* below the kernel at 0x80008000: at 0x8000F000 the stack overwrote the
+ * 7.3.7 decompressor's atags_to_fdt() before it ran */
+#define BOOT_STACK_TOP 0x80007000
 #endif
 	.equ	WDT_BASE,	BOOT_WDT_BASE
 	.equ	PL310_BASE,	0x3e000000
