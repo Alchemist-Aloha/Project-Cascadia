@@ -6,17 +6,13 @@
 #   bash scripts/fetch-kernel.sh              # clone it
 #   KERNEL_SRC=/path/to/linux bash scripts/fetch-kernel.sh   # use an existing tree
 #
-# The pin matters more here than in most projects.  The patches are applied by
-# anchor matching (scripts/apply-kernel-patches.py, apply-p105-boot-hacks.py)
-# and a missed anchor is skipped rather than reported -- so a tree at some other
-# version can build cleanly and boot without the patch that makes interrupts
-# work.  build-kernel.sh checks the resulting symbols and stamps for exactly
-# that reason, but starting from the right source is cheaper than catching it.
+# The patch stack applies to the exact release in kernel-source.sh.
+# Keep older trees under a different name when switching branches.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TREE="$ROOT/build/linux"
-KERNEL_TAG="${KERNEL_TAG:-v6.12.120}"
+source "$ROOT/scripts/kernel-source.sh"
 KERNEL_URL="${KERNEL_URL:-https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git}"
 
 fail() { echo "error: $*" >&2; exit 1; }
@@ -24,34 +20,20 @@ have() { command -v "$1" >/dev/null 2>&1; }
 
 have git || fail "git is not installed"
 
-# An existing tree, either pointed at by KERNEL_SRC or already cloned here.
-check_tree() {
-    [ -f "$1/Makefile" ] || return 1
-    v=$(awk -F' = ' '/^VERSION/{a=$2} /^PATCHLEVEL/{b=$2} /^SUBLEVEL/{c=$2} END{print a"."b"."c}' "$1/Makefile")
-    echo "$v"
-}
-
 if [ -n "${KERNEL_SRC:-}" ]; then
-    [ -d "$KERNEL_SRC" ] || fail "KERNEL_SRC=$KERNEL_SRC does not exist"
-    v=$(check_tree "$KERNEL_SRC") || fail "$KERNEL_SRC does not look like a kernel tree"
-    echo "==> using $KERNEL_SRC (Linux $v)"
-    case "$v" in
-        6.12.*) : ;;
-        *) echo "warning: this port is written against ${KERNEL_TAG#v}.x, not $v." >&2
-           echo "         Patches are applied by anchor match and a missed anchor is" >&2
-           echo "         SKIPPED, not reported.  Expect the build's own symbol and" >&2
-           echo "         stamp checks to catch it -- or not." >&2 ;;
-    esac
+    src="$(cd "$KERNEL_SRC" && pwd -P)" || fail "KERNEL_SRC=$KERNEL_SRC does not exist"
+    check_kernel_source "$src"
     mkdir -p "$ROOT/build"
     # A symlink, not a copy: the tree is ~1.5 GB and the build writes into it.
     [ -e "$TREE" ] && [ ! -L "$TREE" ] && fail "$TREE exists and is not a symlink; move it aside first"
-    ln -sfn "$KERNEL_SRC" "$TREE"
-    echo "==> build/linux -> $KERNEL_SRC"
+    ln -sfn "$src" "$TREE"
+    echo "==> build/linux -> $src ($KERNEL_TAG)"
     exit 0
 fi
 
-if v=$(check_tree "$TREE" 2>/dev/null); then
-    echo "==> build/linux already present (Linux $v)"
+if [ -e "$TREE" ] || [ -L "$TREE" ]; then
+    check_kernel_source "$TREE" || fail "move build/linux aside or select a $KERNEL_TAG tree with KERNEL_SRC"
+    echo "==> build/linux already present ($KERNEL_TAG)"
     exit 0
 fi
 
@@ -61,5 +43,5 @@ echo "    git may warn that refs/tags/$KERNEL_TAG \"is not a commit\": the tag i
 echo "    annotated, git checks out the commit it points to, and that is correct."
 mkdir -p "$ROOT/build"
 git -c advice.detachedHead=false clone --depth 1 --branch "$KERNEL_TAG" "$KERNEL_URL" "$TREE"
-v=$(check_tree "$TREE") || fail "clone produced something that is not a kernel tree"
-echo "==> done: Linux $v at $TREE"
+check_kernel_source "$TREE"
+echo "==> done: $KERNEL_TAG at $TREE"

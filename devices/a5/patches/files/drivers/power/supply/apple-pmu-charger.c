@@ -355,7 +355,7 @@ static int pmu_chg_probe(struct platform_device *pdev)
 	c->online = st & PMU_STATUS0_VBUS;
 
 	cfg.drv_data = c;
-	cfg.of_node = pdev->dev.of_node;
+	cfg.fwnode = of_fwnode_handle(pdev->dev.of_node);
 	cfg.supplied_to = pmu_chg_supplied_to;
 	cfg.num_supplicants = ARRAY_SIZE(pmu_chg_supplied_to);
 	c->psy = devm_power_supply_register(&pdev->dev, &pmu_chg_desc, &cfg);

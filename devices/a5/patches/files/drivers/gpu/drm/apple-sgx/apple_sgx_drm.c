@@ -78,7 +78,7 @@
 #include <drm/drm_mm.h>
 #include <drm/drm_print.h>
 #include <drm/drm_syncobj.h>
-#include <drm/drm_utils.h>
+#include <drm/drm_timeout.h>
 #include <drm/gpu_scheduler.h>
 
 #include "apple_sgx.h"
@@ -680,7 +680,7 @@ static struct apple_sgx_bo *sgx_kpb_get(struct apple_sgx_drm *sdrm)
 	bo->serial = atomic64_inc_return(&sdrm->bo_serial);
 	ret = sgx_bo_map(sdrm, bo, SGX_PB_VA);
 	if (!ret)
-		ret = drm_gem_vmap_unlocked(&shmem->base, &sdrm->kpb_map);
+		ret = drm_gem_vmap(&shmem->base, &sdrm->kpb_map);
 	if (ret) {
 		drm_err(&sdrm->drm, "no parameter buffer at 0x%08x: %d\n", SGX_PB_VA, ret);
 		drm_gem_object_put(&shmem->base);
@@ -717,7 +717,7 @@ static void sgx_job_release(struct apple_sgx_job *job)
 	unsigned int i;
 
 	if (job->details)
-		drm_gem_vunmap_unlocked(job->details_obj, &job->details_map);
+		drm_gem_vunmap(job->details_obj, &job->details_map);
 	if (job->details_obj)
 		drm_gem_object_put(job->details_obj);
 	for (i = 0; i < job->bo_count; i++)
@@ -938,7 +938,7 @@ static enum drm_gpu_sched_stat sgx_job_timedout(struct drm_sched_job *sched_job)
 	int ret;
 
 	if (!parent || dma_fence_is_signaled(parent))
-		return DRM_GPU_SCHED_STAT_NOMINAL;
+		return DRM_GPU_SCHED_STAT_NO_HANG;
 
 	drm_sched_stop(&sdrm->sched, sched_job);
 	hrtimer_cancel(&sdrm->poll);
@@ -967,8 +967,8 @@ static enum drm_gpu_sched_stat sgx_job_timedout(struct drm_sched_job *sched_job)
 		dma_fence_signal(hw[i]);
 		dma_fence_put(hw[i]);
 	}
-	drm_sched_start(&sdrm->sched);
-	return DRM_GPU_SCHED_STAT_NOMINAL;
+	drm_sched_start(&sdrm->sched, -ETIMEDOUT);
+	return ret ? DRM_GPU_SCHED_STAT_ENODEV : DRM_GPU_SCHED_STAT_RESET;
 }
 
 static void sgx_job_free(struct drm_sched_job *sched_job)
@@ -1144,7 +1144,7 @@ static int sgx_ioctl_submit(struct drm_device *drm, void *data, struct drm_file 
 		ret = -EINVAL;
 		goto out_job;
 	}
-	ret = drm_gem_vmap_unlocked(det, &job->details_map);
+	ret = drm_gem_vmap(det, &job->details_map);
 	if (ret)
 		goto out_job;
 	job->details = job->details_map.vaddr + args->details_offset;
@@ -1240,7 +1240,6 @@ static const struct drm_driver sgx_drm_driver = {
 	.dumb_create = sgx_dumb_create,
 	.name = "apple_sgx",
 	.desc = "Apple S5L8940X PowerVR SGX543MP2",
-	.date = "20261003",
 	.major = 0,
 	.minor = 1,
 };
@@ -1324,8 +1323,7 @@ int apple_sgx_drm_init(struct apple_sgx *sgx)
 	spin_lock_init(&sdrm->fence_lock);
 	spin_lock_init(&sdrm->job_lock);
 	sdrm->fence_context = dma_fence_context_alloc(1);
-	hrtimer_init(&sdrm->poll, CLOCK_MONOTONIC, HRTIMER_MODE_REL_SOFT);
-	sdrm->poll.function = sgx_poll;
+	hrtimer_setup(&sdrm->poll, sgx_poll, CLOCK_MONOTONIC, HRTIMER_MODE_REL_SOFT);
 	INIT_WORK(&sdrm->rekick, sgx_rekick_work);
 
 	drm_mm_init(&sdrm->va, SGX_USER_VA_START, SGX_USER_VA_END - SGX_USER_VA_START);

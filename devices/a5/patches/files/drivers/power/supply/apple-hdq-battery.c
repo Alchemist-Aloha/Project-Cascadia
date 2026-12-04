@@ -263,7 +263,7 @@ static int hdq_probe(struct platform_device *pdev)
 			 b->soc, b->volt, b->ai, b->rm, b->fcc, b->cyct);
 
 	cfg.drv_data = b;
-	cfg.of_node = pdev->dev.of_node;
+	cfg.fwnode = of_fwnode_handle(pdev->dev.of_node);
 	b->psy = devm_power_supply_register(&pdev->dev, &hdq_desc, &cfg);
 	return PTR_ERR_OR_ZERO(b->psy);
 }

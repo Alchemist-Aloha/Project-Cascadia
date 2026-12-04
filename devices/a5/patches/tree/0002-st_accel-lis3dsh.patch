@@ -12,10 +12,10 @@ datasheet has it.
     git diff -- drivers/iio/accel/
 
 diff --git a/drivers/iio/accel/Kconfig b/drivers/iio/accel/Kconfig
-index 8c3f7cf55..979259b39 100644
+index 7b5c1ce..97570c5 100644
 --- a/drivers/iio/accel/Kconfig
 +++ b/drivers/iio/accel/Kconfig
-@@ -418,7 +418,7 @@ config IIO_ST_ACCEL_3AXIS
+@@ -437,7 +437,7 @@ config IIO_ST_ACCEL_3AXIS
  	  Say yes here to build support for STMicroelectronics accelerometers:
  	  LSM303C, LSM303DLH, LSM303DLHC, LIS3DH, LSM330D, LSM330DL, LSM330DLC,
  	  LIS331DLH, LSM303DL, LSM303DLM, LSM330, LIS2DH12, H3LIS331DL,
@@ -25,7 +25,7 @@ index 8c3f7cf55..979259b39 100644
  	  Also need to enable at least one of I2C and SPI interface drivers
  	  below.
 diff --git a/drivers/iio/accel/st_accel.h b/drivers/iio/accel/st_accel.h
-index 2659f536c..51277e9fa 100644
+index 2659f53..51277e9 100644
 --- a/drivers/iio/accel/st_accel.h
 +++ b/drivers/iio/accel/st_accel.h
 @@ -27,6 +27,7 @@
@@ -37,7 +37,7 @@ index 2659f536c..51277e9fa 100644
  #define LIS2DH12_ACCEL_DEV_NAME		"lis2dh12_accel"
  #define LIS3L02DQ_ACCEL_DEV_NAME	"lis3l02dq"
 diff --git a/drivers/iio/accel/st_accel_core.c b/drivers/iio/accel/st_accel_core.c
-index 0e371efbd..2f7b311b7 100644
+index 1a9447c..f9630c0 100644
 --- a/drivers/iio/accel/st_accel_core.c
 +++ b/drivers/iio/accel/st_accel_core.c
 @@ -367,6 +367,97 @@ static const struct st_sensor_settings st_accel_sensors_settings[] = {
@@ -139,10 +139,10 @@ index 0e371efbd..2f7b311b7 100644
  		.wai = 0x3a,
  		.wai_addr = ST_SENSORS_DEFAULT_WAI_ADDRESS,
 diff --git a/drivers/iio/accel/st_accel_i2c.c b/drivers/iio/accel/st_accel_i2c.c
-index 329a4d6fb..c7c237506 100644
+index 99522a8..e0af569 100644
 --- a/drivers/iio/accel/st_accel_i2c.c
 +++ b/drivers/iio/accel/st_accel_i2c.c
-@@ -126,6 +126,10 @@ static const struct of_device_id st_accel_of_match[] = {
+@@ -125,6 +125,10 @@ static const struct of_device_id st_accel_of_match[] = {
  		.compatible = "st,iis328dq",
  		.data = IIS328DQ_ACCEL_DEV_NAME,
  	},
@@ -150,22 +150,22 @@ index 329a4d6fb..c7c237506 100644
 +		.compatible = "st,lis3dsh-accel",
 +		.data = LIS3DSH_ACCEL_DEV_NAME,
 +	},
- 	{},
+ 	{ }
  };
  MODULE_DEVICE_TABLE(of, st_accel_of_match);
-@@ -164,6 +168,7 @@ static const struct i2c_device_id st_accel_id_table[] = {
- 	{ LSM303C_ACCEL_DEV_NAME },
- 	{ SC7A20_ACCEL_DEV_NAME },
- 	{ IIS328DQ_ACCEL_DEV_NAME },
-+	{ LIS3DSH_ACCEL_DEV_NAME },
- 	{},
+@@ -163,6 +167,7 @@ static const struct i2c_device_id st_accel_id_table[] = {
+ 	{ .name = LSM303C_ACCEL_DEV_NAME },
+ 	{ .name = SC7A20_ACCEL_DEV_NAME },
+ 	{ .name = IIS328DQ_ACCEL_DEV_NAME },
++	{ .name = LIS3DSH_ACCEL_DEV_NAME },
+ 	{ }
  };
  MODULE_DEVICE_TABLE(i2c, st_accel_id_table);
 diff --git a/drivers/iio/accel/st_accel_spi.c b/drivers/iio/accel/st_accel_spi.c
-index 825adab37..774c63ace 100644
+index 171f241..1054096 100644
 --- a/drivers/iio/accel/st_accel_spi.c
 +++ b/drivers/iio/accel/st_accel_spi.c
-@@ -108,6 +108,10 @@ static const struct of_device_id st_accel_of_match[] = {
+@@ -107,6 +107,10 @@ static const struct of_device_id st_accel_of_match[] = {
  		.compatible = "st,iis328dq",
  		.data = IIS328DQ_ACCEL_DEV_NAME,
  	},
@@ -173,14 +173,14 @@ index 825adab37..774c63ace 100644
 +		.compatible = "st,lis3dsh-accel",
 +		.data = LIS3DSH_ACCEL_DEV_NAME,
 +	},
- 	{}
+ 	{ }
  };
  MODULE_DEVICE_TABLE(of, st_accel_of_match);
-@@ -167,6 +171,7 @@ static const struct spi_device_id st_accel_id_table[] = {
- 	{ LIS302DL_ACCEL_DEV_NAME },
- 	{ LSM303C_ACCEL_DEV_NAME },
- 	{ IIS328DQ_ACCEL_DEV_NAME },
-+	{ LIS3DSH_ACCEL_DEV_NAME },
- 	{},
+@@ -166,6 +170,7 @@ static const struct spi_device_id st_accel_id_table[] = {
+ 	{ .name = LIS302DL_ACCEL_DEV_NAME },
+ 	{ .name = LSM303C_ACCEL_DEV_NAME },
+ 	{ .name = IIS328DQ_ACCEL_DEV_NAME },
++	{ .name = LIS3DSH_ACCEL_DEV_NAME },
+ 	{ }
  };
  MODULE_DEVICE_TABLE(spi, st_accel_id_table);

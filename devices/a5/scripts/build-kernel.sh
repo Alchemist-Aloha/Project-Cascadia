@@ -14,6 +14,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT/scripts/kernel-source.sh"
 TREE="$ROOT/build/linux"
 OUT="$ROOT/build/out"
 LOGS="$ROOT/logs"
@@ -36,7 +37,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-[ -f "$TREE/Makefile" ] || { echo "no kernel tree at $TREE" >&2; exit 1; }
+check_kernel_source "$TREE"
 mkdir -p "$OUT" "$LOGS"
 
 # Two makes in one kernel tree corrupt each other in confusing ways: you get

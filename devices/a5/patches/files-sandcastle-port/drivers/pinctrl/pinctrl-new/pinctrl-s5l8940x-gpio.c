@@ -248,7 +248,7 @@ static int hx_gpio_gpio_get(struct gpio_chip *chip, unsigned offset)
     return !!(reg & REG_GPIOx_DATA);
 }
 
-static void hx_gpio_gpio_set(struct gpio_chip *chip, unsigned offset, int value)
+static int hx_gpio_gpio_set(struct gpio_chip *chip, unsigned offset, int value)
 {
     struct hx_gpio_pinctrl *pctl = gpiochip_get_data(chip);
 
@@ -257,6 +257,7 @@ static void hx_gpio_gpio_set(struct gpio_chip *chip, unsigned offset, int value)
     else
         pctl->pin_cfgs[offset].stat &= ~PINCFG_STAT_OUTVAL;
     hx_gpio_refresh_reg(pctl, offset);
+    return 0;
 }
 
 static int hx_gpio_gpio_direction_input(struct gpio_chip *chip, unsigned offset)
@@ -396,7 +397,7 @@ static int hx_gpio_gpio_register(struct hx_gpio_pinctrl *pctl)
     pctl->gpio_chip.base = 0;
     pctl->gpio_chip.ngpio = pctl->npins;
     pctl->gpio_chip.parent = pctl->dev;
-    pctl->gpio_chip.of_node = node;
+    pctl->gpio_chip.fwnode = of_fwnode_handle(node);
 
     pctl->irq_chip.name = pctl->pin_prefix;
     pctl->irq_chip.irq_startup = hx_gpio_gpio_irq_startup;

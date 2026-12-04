@@ -15,7 +15,7 @@ A raw read powers it up, waits bootime samples and reads, so 2 samples
     git diff -- drivers/iio/gyro/
 
 diff --git a/drivers/iio/gyro/st_gyro.h b/drivers/iio/gyro/st_gyro.h
-index f5332b6a0..98cac926d 100644
+index f5332b6..98cac92 100644
 --- a/drivers/iio/gyro/st_gyro.h
 +++ b/drivers/iio/gyro/st_gyro.h
 @@ -20,6 +20,7 @@
@@ -27,7 +27,7 @@ index f5332b6a0..98cac926d 100644
  #define LSM330_GYRO_DEV_NAME		"lsm330_gyro"
  #define LSM9DS0_GYRO_DEV_NAME		"lsm9ds0_gyro"
 diff --git a/drivers/iio/gyro/st_gyro_core.c b/drivers/iio/gyro/st_gyro_core.c
-index eaa35da42..ed5cb40df 100644
+index 7fd82cd..cf545ab 100644
 --- a/drivers/iio/gyro/st_gyro_core.c
 +++ b/drivers/iio/gyro/st_gyro_core.c
 @@ -219,6 +219,81 @@ static const struct st_sensor_settings st_gyro_sensors_settings[] = {
@@ -113,10 +113,10 @@ index eaa35da42..ed5cb40df 100644
  		.wai = 0xd4,
  		.wai_addr = ST_SENSORS_DEFAULT_WAI_ADDRESS,
 diff --git a/drivers/iio/gyro/st_gyro_i2c.c b/drivers/iio/gyro/st_gyro_i2c.c
-index 5a10a3556..1ddd20b12 100644
+index a587e90..6913120 100644
 --- a/drivers/iio/gyro/st_gyro_i2c.c
 +++ b/drivers/iio/gyro/st_gyro_i2c.c
-@@ -42,6 +42,10 @@ static const struct of_device_id st_gyro_of_match[] = {
+@@ -41,6 +41,10 @@ static const struct of_device_id st_gyro_of_match[] = {
  		.compatible = "st,l3gd20h-gyro",
  		.data = L3GD20H_GYRO_DEV_NAME,
  	},
@@ -127,11 +127,11 @@ index 5a10a3556..1ddd20b12 100644
  	{
  		.compatible = "st,l3g4is-gyro",
  		.data = L3G4IS_GYRO_DEV_NAME,
-@@ -99,6 +103,7 @@ static const struct i2c_device_id st_gyro_id_table[] = {
- 	{ LSM330DLC_GYRO_DEV_NAME },
- 	{ L3GD20_GYRO_DEV_NAME },
- 	{ L3GD20H_GYRO_DEV_NAME },
-+	{ AP3GDL_GYRO_DEV_NAME },
- 	{ L3G4IS_GYRO_DEV_NAME },
- 	{ LSM330_GYRO_DEV_NAME },
- 	{ LSM9DS0_GYRO_DEV_NAME },
+@@ -98,6 +102,7 @@ static const struct i2c_device_id st_gyro_id_table[] = {
+ 	{ .name = LSM330DLC_GYRO_DEV_NAME },
+ 	{ .name = L3GD20_GYRO_DEV_NAME },
+ 	{ .name = L3GD20H_GYRO_DEV_NAME },
++	{ .name = AP3GDL_GYRO_DEV_NAME },
+ 	{ .name = L3G4IS_GYRO_DEV_NAME },
+ 	{ .name = LSM330_GYRO_DEV_NAME },
+ 	{ .name = LSM9DS0_GYRO_DEV_NAME },

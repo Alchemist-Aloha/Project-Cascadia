@@ -33,7 +33,7 @@ done
 
 fail() { echo "error: $*" >&2; exit 1; }
 [ -f "$TREE/Makefile" ] || fail "$TREE does not look like a kernel tree"
-TREE="$(cd "$TREE" && pwd)"     # git -C would resolve a relative record path inside it
+TREE="$(cd "$TREE" && pwd -P)"
 
 shopt -s nullglob
 patches=("$ROOT"/patches/tree/*.patch)
@@ -43,6 +43,9 @@ patches=("$ROOT"/patches/tree/*.patch)
 # else (Docker Desktop maps ownership, a Linux daemon runs us as the caller),
 # and refuses to read a repository it thinks is not ours.
 rgit() { git -c safe.directory='*' -C "$ROOT" "$@"; }
+# A tarball inside this repository is still a separate source tree. Do not
+# let git find the enclosing checkout and skip paths outside its prefix.
+kapply() { GIT_CEILING_DIRECTORIES="${TREE%/*}" git -C "$TREE" apply "$@"; }
 
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
@@ -67,13 +70,13 @@ if [ "$REVERT" = 0 ]; then
     recs=("$TREE"/.cascadia-applied-*.patch)
     for (( i = ${#recs[@]} - 1; i >= 0; i-- )); do
         rec=${recs[$i]}
-        if git -C "$TREE" apply --reverse --check "$rec" 2>/dev/null; then
-            git -C "$TREE" apply --reverse "$rec"
+        if kapply --reverse --check "$rec" 2>/dev/null; then
+            kapply --reverse "$rec"
             echo "  took out ${rec##*/.cascadia-applied-} (to apply the set again)"
             rm -f "$rec"
         else
             echo "error: ${rec##*/.cascadia-applied-} is recorded as applied but does not come out" >&2
-            git -C "$TREE" apply --reverse --check "$rec" >&2 || true
+            kapply --reverse --check "$rec" >&2 || true
             exit 1
         fi
     done
@@ -84,8 +87,8 @@ for p in "${patches[@]}"; do
     # The version this script last applied, kept in the tree it applied it to.
     record="$TREE/.cascadia-applied-$name"
     if [ "$REVERT" = 1 ]; then
-        if git -C "$TREE" apply --reverse --check "$p" 2>/dev/null; then
-            git -C "$TREE" apply --reverse "$p"; echo "  reverted $name"
+        if kapply --reverse --check "$p" 2>/dev/null; then
+            kapply --reverse "$p"; echo "  reverted $name"
             rm -f "$record"
         else
             echo "  $name was not applied"
@@ -95,7 +98,7 @@ for p in "${patches[@]}"; do
 
     # Already applied?  Reverse-check is the standard way to ask, and it makes
     # the build idempotent instead of failing on the second run.
-    if git -C "$TREE" apply --reverse --check "$p" 2>/dev/null; then
+    if kapply --reverse --check "$p" 2>/dev/null; then
         echo "  already applied: $name"
         cp "$p" "$record"
         continue
@@ -107,15 +110,15 @@ for p in "${patches[@]}"; do
     # being a 2.5 GB re-fetch of the kernel.  The record says which version
     # went in; a tree patched before records existed is matched against this
     # repository's own history of the file instead.
-    if ! git -C "$TREE" apply --check "$p" 2>/dev/null; then
+    if ! kapply --check "$p" 2>/dev/null; then
         old=""
-        if [ -f "$record" ] && git -C "$TREE" apply --reverse --check "$record" 2>/dev/null; then
+        if [ -f "$record" ] && kapply --reverse --check "$record" 2>/dev/null; then
             old="$record"
         elif rgit rev-parse --git-dir >/dev/null 2>&1; then
             for rev in $(rgit log --format=%H -- "patches/tree/$name" 2>/dev/null); do
                 # ./ : relative to this directory, not the repository root
                 rgit show "$rev:./patches/tree/$name" > "$tmp" 2>/dev/null || continue
-                if git -C "$TREE" apply --reverse --check "$tmp" 2>/dev/null; then
+                if kapply --reverse --check "$tmp" 2>/dev/null; then
                     old="$tmp"
                     echo "  the tree carries $name as of ${rev:0:7}"
                     break
@@ -123,22 +126,21 @@ for p in "${patches[@]}"; do
             done
         fi
         if [ -n "$old" ]; then
-            git -C "$TREE" apply --reverse "$old"
+            kapply --reverse "$old"
             echo "  reverted the older $name"
         fi
     fi
 
-    if ! git -C "$TREE" apply --check "$p" 2>/dev/null; then
+    if ! kapply --check "$p" 2>/dev/null; then
         echo "error: $name does not apply to $TREE" >&2
         echo >&2
-        git -C "$TREE" apply --check "$p" >&2 || true
+        kapply --check "$p" >&2 || true
         echo >&2
         echo "This patch is generated against the pinned kernel version." >&2
-        echo "If your tree is a different version, re-fetch it:" >&2
-        echo "    rm -rf build/linux && ./cascadia a5 kernel" >&2
+        echo "Move a mismatched build/linux aside, then run ./cascadia a5 kernel." >&2
         exit 1
     fi
-    git -C "$TREE" apply "$p"
+    kapply "$p"
     cp "$p" "$record"
     echo "  applied $name"
 done
