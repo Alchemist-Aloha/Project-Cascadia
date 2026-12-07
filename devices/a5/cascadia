@@ -742,12 +742,21 @@ make_overlay_common() {
             note "ok: ssh lets in $PUB"
         else
             mkdir -p "$(dirname "$AK")"
-            chmod 700 "$(dirname "$AK")"
             { [ -s "$AK" ] && echo; cat "$PUB"; } >> "$AK"
-            chmod 600 "$AK"
             note "ok: ssh lets in $PUB -- added to the image"
         fi
     done
+    # dropbear takes root's key only when /root and /root/.ssh are root's
+    # alone, and the layer's entries override the base's at boot.  The modes
+    # came from this machine's umask (mkdir -p above) or from build/keep
+    # (cp -a), and were set only when a key was added: with umask 002, the
+    # default on Ubuntu, an image that already had the key booted with a
+    # group-writable /root, and ssh asked for a password that does not exist
+    # (2026-12-05, #69).  Every build sets them.
+    for d in "$OVL/root" "$OVL/root/.ssh"; do
+        if [ -d "$d" ]; then chmod 700 "$d"; fi
+    done
+    if [ -f "$AK" ]; then chmod 600 "$AK"; fi
 }
 
 # The prebuilt kernel half (./cascadia a5 get), when there is one.
@@ -1004,12 +1013,24 @@ assemble() {
 # the kext's emulated code, the ARM cross compiler for the device's
 # binaries -- and installed from the host: into the running device's NFS
 # root over ssh, or else into the root this host exports.
+# KC841= and RT_KEXT_SLIDE= (another kernelcache, such as the K93's, and
+# where the kext sits in it: docs/k93-bringup.md) go into the build image
+# with it; without them mkpack.py there takes build/firmware's kernelcache at
+# the mini's addresses.
 cmd_gpu() {
     if [ ! -f "$ROOT/build/firmware/kernelcache.12H321.macho" ] || [ ! -f "$ROOT/build/firmware/gl-event.pds" ]; then
         say "the GPU pack is made from the IPSW: ./cascadia a5 firmware"
         cmd_firmware
     fi
+    DOCKER_EXTRA=()
+    [ -n "${RT_KEXT_SLIDE:-}" ] && DOCKER_EXTRA+=(-e "RT_KEXT_SLIDE=$RT_KEXT_SLIDE")
+    if [ -n "${KC841:-}" ]; then
+        [ -f "$KC841" ] || fail "KC841=$KC841: no such file"
+        DOCKER_EXTRA+=(-v "$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$KC841")":/kc841.macho:ro
+                       -e KC841=/kc841.macho)
+    fi
     in_docker "python3 tools/sgx/mkpack.py"
+    DOCKER_EXTRA=()
     if [ $# -gt 0 ]; then
         python3 "$ROOT/tools/sgx/mkpack.py" "$@"
     else
