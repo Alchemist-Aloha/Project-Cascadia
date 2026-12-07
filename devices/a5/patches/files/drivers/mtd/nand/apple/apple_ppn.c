@@ -12,6 +12,7 @@
  */
 
 #include <linux/delay.h>
+#include <linux/dma-mapping.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/kernel.h>
@@ -29,6 +30,33 @@
 #define FMI0_BASE		0x31200000
 #define FMI1_BASE		0x31300000
 #define FMI_WINDOW		0x100000
+
+/* A5 CDMA controller (channels 5 = FMI0 data, 7 = FMI1 data). */
+#define CDMA_BASE		0x37000000
+#define CDMA_WINDOW		0x2d000
+#define CDMA_CLK_ON(ch)		(4 * ((ch) / 32))
+#define CDMA_CH(ch)		(0x1000 * (ch))
+#define CDMA_CSR		0x00
+#define CDMA_DCR		0x04
+#define CDMA_DAR		0x08
+#define CDMA_DBR		0x0c
+#define CDMA_MAR		0x10
+#define CDMA_CAR		0x14
+#define CDMA_ERR		0x18
+#define CDMA_CSR_ABORT		BIT(1)
+#define CDMA_CSR_RUNNING	BIT(16)
+#define CDMA_CSR_CIR		BIT(19)
+#define CDMA_CSR_ERR		BIT(20)
+#define CDMA_CSR_CLEAR		(BIT(18) | BIT(19) | BIT(20))
+#define CDMA_CSR_START		(0x02000000 | CDMA_CSR_CLEAR | BIT(3) | BIT(0))
+#define CDMA_DCR_TO_DEV		BIT(1)
+#define CDMA_DCR_WORD32		0x08
+#define CDMA_DCR_BURST8		0x30
+#define CDMA_CMD_DATA		0x02000103
+#define CDMA_FMI0_CH		5
+#define CDMA_FMI0_REQ		0
+#define CDMA_FMI1_CH		7
+#define CDMA_FMI1_REQ		2
 
 /* FMI registers. */
 #define F_CONFIG		0x00
@@ -67,6 +95,9 @@
 #define C_STATUS		(FMC_OFF + 0x44)
 #define C_NAND_STATUS		(FMC_OFF + 0x48)
 #define C_STATUS_MASK		(FMC_OFF + 0x4c)
+#define C_DDR_70		(FMC_OFF + 0x70)
+#define C_DDR_74		(FMC_OFF + 0x74)
+#define C_DDR_78		(FMC_OFF + 0x78)
 
 #define RW_CMD1			0x01
 #define RW_CMD2			0x02
@@ -75,6 +106,7 @@
 #define ST_MATCH		0x20
 
 #define ON_SDR			1
+#define ON_DDR			5
 #define IF_CTRL_TIMING		0x23210
 #define IF_CTRL_LOW_POWER	0xffff
 #define IF_CTRL_POLL_CLEAR	0x100000
@@ -106,6 +138,7 @@
 #define FEAT_BAD_BLOCK		0x84
 #define FEAT_POWER_STATE	0x0180
 #define POWER_STATE_ASYNC	2
+#define POWER_STATE_DDR		0x0a
 
 #define NBUS			2
 #define BUS_CE			0		/* the one populated CE on each bus */
@@ -135,6 +168,14 @@ MODULE_PARM_DESC(hold_probe, "Defer probing the hardware until cleared and bound
 static bool allow_write;
 module_param(allow_write, bool, 0444);
 MODULE_PARM_DESC(allow_write, "Permit program and erase operations");
+
+static unsigned int use_dma = 2;
+module_param(use_dma, uint, 0644);
+MODULE_PARM_DESC(use_dma, "CDMA transfer mode: 0 = PIO, 1 = DMA reads, 2 = DMA reads+writes (default)");
+
+static bool use_ddr = true;
+module_param(use_ddr, bool, 0444);
+MODULE_PARM_DESC(use_ddr, "Enable Toggle-DDR mode using iBEC's calibrated FMC registers (with SDR fallback)");
 
 #if defined(CONFIG_APPLE_PPN_FAULT_INJECT) && !defined(SFTL_NO_WRITE)
 #define PPN_INJECT	1
@@ -180,7 +221,19 @@ static inline int inject_program_now(void)
 
 struct ppn_bus {
 	void __iomem *fmi;
-	u32 if_ctrl;			/* what a software reset writes back */
+	void __iomem *cdma;
+	u32 if_ctrl;			/* what a software reset writes back in SDR */
+	bool has_ddr;			/* iBEC left calibrated DDR registers */
+	bool ddr_active;		/* bus is currently in Toggle-DDR mode */
+	u32 ddr_if_ctrl;
+	u32 ddr_70, ddr_74, ddr_78;
+	unsigned int dma_ch;
+	unsigned int dma_req;
+	u32 fifo_phys;
+	u32 *dma_cmds;
+	dma_addr_t dma_cmds_phys;
+	u8 *dma_buf;
+	dma_addr_t dma_buf_phys;
 };
 
 struct apple_ppn {
@@ -237,8 +290,16 @@ static void clear_events(const struct ppn_bus *b)
 static void bus_soft_reset(const struct ppn_bus *b)
 {
 	wr(b, F_CONTROL, CONTROL_STOP);
-	wr(b, C_ON, ON_SDR);
-	wr(b, C_IF_CTRL, b->if_ctrl);
+	if (b->ddr_active) {
+		wr(b, C_ON, ON_DDR);
+		wr(b, C_DDR_70, b->ddr_70);
+		wr(b, C_DDR_74, b->ddr_74);
+		wr(b, C_DDR_78, b->ddr_78);
+		wr(b, C_IF_CTRL, b->ddr_if_ctrl);
+	} else {
+		wr(b, C_ON, ON_SDR);
+		wr(b, C_IF_CTRL, b->if_ctrl);
+	}
 }
 
 static void ce_select(const struct ppn_bus *b)
@@ -297,10 +358,15 @@ static int cmd_read_full(const struct ppn_bus *b, u32 row, unsigned int units,
  * Arm a status poll on the bus.  Separated from waiting for it so the program
  * path can have one poll running per bus.
  */
+static inline u32 active_if_ctrl(const struct ppn_bus *b)
+{
+	return b->ddr_active ? b->ddr_if_ctrl : b->if_ctrl;
+}
+
 static void poll_start(const struct ppn_bus *b)
 {
 	clear_events(b);
-	wr(b, C_IF_CTRL, b->if_ctrl & ~IF_CTRL_POLL_CLEAR);
+	wr(b, C_IF_CTRL, active_if_ctrl(b) & ~IF_CTRL_POLL_CLEAR);
 	wr(b, C_STATUS_MASK, 0x4040);
 	wr(b, C_DATANUM, 0);
 	wr(b, C_INT_MASK, ST_MATCH);
@@ -318,14 +384,14 @@ static u8 poll_finish(const struct ppn_bus *b)
 
 	wr(b, F_STATUS, STATUS_POLL_DONE);
 	wr(b, C_RW_CTRL, 0);
-	wr(b, C_IF_CTRL, b->if_ctrl);
+	wr(b, C_IF_CTRL, active_if_ctrl(b));
 	return status;
 }
 
 static void poll_abort(const struct ppn_bus *b)
 {
 	wr(b, C_RW_CTRL, 0);
-	wr(b, C_IF_CTRL, b->if_ctrl);
+	wr(b, C_IF_CTRL, active_if_ctrl(b));
 }
 
 static int poll_wait(const struct ppn_bus *b, unsigned int timeout_us, u8 *status)
@@ -440,6 +506,82 @@ static int rx_unit(const struct ppn_bus *b, u8 *data, u8 *meta)
 	return 0;
 }
 
+static int cdma_xfer_page(const struct apple_ppn *p, const struct ppn_bus *b,
+			  unsigned int units, bool to_dev)
+{
+	void __iomem *ch = b->cdma + CDMA_CH(b->dma_ch);
+	u32 len = units * RAW_UNIT_BYTES;
+	u32 dcr = (b->dma_req << 16) | CDMA_DCR_BURST8 | CDMA_DCR_WORD32 |
+		  (to_dev ? CDMA_DCR_TO_DEV : 0);
+	u32 csr, err, dbr;
+	int ret;
+
+	/* Descriptor 0: single coherent page buffer; Descriptor 1: HALT. */
+	b->dma_cmds[0] = cpu_to_le32((u32)(b->dma_cmds_phys + 32));
+	b->dma_cmds[1] = cpu_to_le32(CDMA_CMD_DATA);
+	b->dma_cmds[2] = cpu_to_le32((u32)b->dma_buf_phys);
+	b->dma_cmds[3] = cpu_to_le32(len);
+	b->dma_cmds[8] = 0;
+	b->dma_cmds[9] = 0;
+	wmb();
+
+	writel(BIT(b->dma_ch % 32), b->cdma + CDMA_CLK_ON(b->dma_ch));
+	writel(CDMA_CSR_ABORT, ch + CDMA_CSR);
+	writel(CDMA_CSR_CLEAR, ch + CDMA_CSR);
+	writel(dcr, ch + CDMA_DCR);
+	writel(b->fifo_phys, ch + CDMA_DAR);
+	writel(len, ch + CDMA_DBR);
+	writel((u32)b->dma_cmds_phys, ch + CDMA_CAR);
+	writel(CDMA_CSR_START, ch + CDMA_CSR);
+
+	clear_events(b);
+	wr(b, F_CONFIG, PIO_CONFIG_DATA);
+	wr(b, F_PIO, (UNIT_SECTOR_BYTES << 8) | (units * UNIT_SECTORS));
+	wr(b, F_CONTROL, to_dev ? CONTROL_TX : CONTROL_RX);
+
+	ret = readl_poll_timeout(ch + CDMA_CSR, csr,
+				 !(csr & CDMA_CSR_RUNNING) ||
+				 (csr & (CDMA_CSR_CIR | CDMA_CSR_ERR)),
+				 10, WAIT_PHASE_US);
+	dbr = readl(ch + CDMA_DBR);
+	err = readl(ch + CDMA_ERR);
+	writel(CDMA_CSR_CLEAR, ch + CDMA_CSR);
+
+	if (ret || (csr & CDMA_CSR_ERR) || dbr) {
+		writel(CDMA_CSR_ABORT, ch + CDMA_CSR);
+		dev_err(p->dev, "CDMA ch %u %s failed: ret=%d csr=%08x dbr=%u err=%08x fmi_st=%08x\n",
+			b->dma_ch, to_dev ? "TX" : "RX", ret, csr, dbr, err,
+			rd(b, F_STATUS));
+		return ret ? ret : -EIO;
+	}
+	if (to_dev)
+		return wait_tx_done(b);
+	return 0;
+}
+
+static int rx_page_dma(const struct apple_ppn *p, const struct ppn_bus *b,
+		       u8 *data, u8 *meta, unsigned int units)
+{
+	unsigned int u;
+	int ret;
+
+	ret = cdma_xfer_page(p, b, units, false);
+	if (ret)
+		return ret;
+	rmb();
+	for (u = 0; u < units; u++) {
+		const u8 *r = b->dma_buf + u * RAW_UNIT_BYTES;
+		u8 *d = data + u * SFTL_LBA_SIZE;
+		u8 *m = meta + u * SFTL_META_LBA;
+
+		memcpy(d, r, RAW_UNIT_DATA1);
+		memcpy(m, r + RAW_UNIT_DATA1, RAW_UNIT_META);
+		memcpy(d + RAW_UNIT_DATA1, r + RAW_UNIT_DATA1 + RAW_UNIT_META,
+		       RAW_UNIT_DATA2);
+	}
+	return 0;
+}
+
 #ifndef SFTL_NO_WRITE
 /*
  * Transmit one 4112-byte unit the way a unit is received: one start, four
@@ -497,10 +639,25 @@ static int tx_unit_bursts(const struct ppn_bus *b, const u8 *data, const u8 *met
 	return ret;
 }
 
-static int tx_page(const struct ppn_bus *b, const u8 *data, const u8 *meta)
+static int tx_page(const struct apple_ppn *p, const struct ppn_bus *b,
+		   const u8 *data, const u8 *meta)
 {
 	unsigned int u;
 	int ret = 0;
+
+	if (use_dma >= 2 && b->dma_buf) {
+		for (u = 0; u < SFTL_LBAS_PER_PAGE; u++) {
+			const u8 *d = data + u * SFTL_LBA_SIZE;
+			const u8 *m = meta + u * SFTL_META_LBA;
+			u8 *r = b->dma_buf + u * RAW_UNIT_BYTES;
+
+			memcpy(r, d, RAW_UNIT_DATA1);
+			memcpy(r + RAW_UNIT_DATA1, m, RAW_UNIT_META);
+			memcpy(r + RAW_UNIT_DATA1 + RAW_UNIT_META,
+			       d + RAW_UNIT_DATA1, RAW_UNIT_DATA2);
+		}
+		return cdma_xfer_page(p, b, SFTL_LBAS_PER_PAGE, true);
+	}
 
 	for (u = 0; !ret && u < SFTL_LBAS_PER_PAGE; u++) {
 		const u8 *d = data + u * SFTL_LBA_SIZE, *m = meta + u * SFTL_META_LBA;
@@ -711,12 +868,15 @@ static int check_params(struct apple_ppn *p, const u8 *buf)
 	return 0;
 }
 
+static int read_page_once(struct apple_ppn *p, unsigned int bank, unsigned int block,
+			  unsigned int page, bool slc, u8 *data, u8 *meta, u8 *status);
+
 /*
- * Full bring-up of both buses, used at probe and to recover from a general
- * error.  The order is the one that works on this package; only the populated
- * chip enable of each bus is touched.
+ * Full bring-up of both buses in SDR (want_ddr=false) or Toggle-DDR
+ * (want_ddr=true).  FEAT_POWER_STATE is a one-time transition from LOW_POWER
+ * after nand_reset(), so entering DDR must reset first and skip ASYNC.
  */
-static int ppn_bringup(struct apple_ppn *p)
+static int ppn_bringup_mode(struct apple_ppn *p, bool want_ddr)
 {
 	u8 *buf;
 	u8 fw[16], id[8];
@@ -731,6 +891,7 @@ static int ppn_bringup(struct apple_ppn *p)
 	for (n = 0; n < NBUS; n++) {
 		struct ppn_bus *b = &p->bus[n];
 
+		b->ddr_active = false;
 		b->if_ctrl = 0;
 		bus_soft_reset(b);
 		wr(b, F_ECC_INIT, 0);
@@ -760,6 +921,21 @@ static int ppn_bringup(struct apple_ppn *p)
 			goto out;
 		}
 		p->geo.version = id[3] << 16 | id[4] << 8 | id[5];
+	}
+
+	if (want_ddr) {
+		for (n = 0; n < NBUS; n++) {
+			struct ppn_bus *b = &p->bus[n];
+
+			ret = set_feature(b, FEAT_POWER_STATE, POWER_STATE_DDR);
+			if (ret) {
+				dev_warn(p->dev, "bus %u: DDR power state failed (%d)\n", n, ret);
+				goto out;
+			}
+			b->ddr_active = true;
+			bus_soft_reset(b);
+		}
+		goto out;
 	}
 
 	ret = read_params(&p->bus[0], buf);
@@ -831,6 +1007,47 @@ out:
 	return ret;
 }
 
+static int ppn_bringup(struct apple_ppn *p)
+{
+	int ret;
+
+	ret = ppn_bringup_mode(p, false);
+	if (ret)
+		return ret;
+
+	if (use_ddr && p->bus[0].has_ddr && p->bus[1].has_ddr) {
+		u8 *sdr_d = kmalloc(SFTL_PAGE_SIZE, GFP_KERNEL);
+		u8 *ddr_d = kmalloc(SFTL_PAGE_SIZE, GFP_KERNEL);
+		u8 sdr_m[SFTL_META_PAGE], ddr_m[SFTL_META_PAGE];
+		u8 st_sdr = 0, st_ddr = 0;
+		bool ok = false;
+
+		if (sdr_d && ddr_d &&
+		    !read_page_once(p, 0, 0, 0, false, sdr_d, sdr_m, &st_sdr)) {
+			if (!ppn_bringup_mode(p, true)) {
+				int r = read_page_once(p, 0, 0, 0, false, ddr_d, ddr_m, &st_ddr);
+
+				if (r || st_ddr != st_sdr ||
+				    memcmp(sdr_d, ddr_d, SFTL_PAGE_SIZE) ||
+				    memcmp(sdr_m, ddr_m, SFTL_META_PAGE)) {
+					dev_warn(p->dev, "DDR self-test failed: ret=%d st_ddr=%#x st_sdr=%#x data_match=%d meta_match=%d; falling back to SDR\n",
+						 r, st_ddr, st_sdr,
+						 !memcmp(sdr_d, ddr_d, SFTL_PAGE_SIZE),
+						 !memcmp(sdr_m, ddr_m, SFTL_META_PAGE));
+				} else {
+					dev_info(p->dev, "Toggle-DDR self-test passed (bus 0+1 active)\n");
+					ok = true;
+				}
+			}
+		}
+		kfree(sdr_d);
+		kfree(ddr_d);
+		if (!ok)
+			ret = ppn_bringup_mode(p, false);
+	}
+	return ret;
+}
+
 /*
  * An 8 KiB page crosses the bus as 1024 data, 16 metadata, 7168 data and 16
  * spare bytes, not as two of the 16 KiB packages' 4 KiB units (010900P: the
@@ -874,8 +1091,15 @@ static int read_page_once(struct apple_ppn *p, unsigned int bank, unsigned int b
 		unsigned int u;
 
 		ret = cmd_only(b, OP_DATA_OUT);
-		for (u = 0; !ret && u < p->geo.units; u++)
-			ret = rx_unit(b, data + u * SFTL_LBA_SIZE, meta + u * SFTL_META_LBA);
+		if (!ret) {
+			if (use_dma >= 1 && b->dma_buf) {
+				ret = rx_page_dma(p, b, data, meta, p->geo.units);
+			} else {
+				for (u = 0; !ret && u < p->geo.units; u++)
+					ret = rx_unit(b, data + u * SFTL_LBA_SIZE,
+						      meta + u * SFTL_META_LBA);
+			}
+		}
 		if (!ret)
 			ret = cmd_only(b, OP_END);
 		if (!ret && p->geo.units == 2)
@@ -990,7 +1214,7 @@ static int program_start(const struct apple_ppn *p, const struct ppn_bus *b,
 	if (ret)
 		return ret;
 	/* As on the set-feature transmit, the confirm follows with no stop. */
-	ret = tx_page(b, pg->data, pg->meta);
+	ret = tx_page(p, b, pg->data, pg->meta);
 	if (!ret)
 		ret = cmd_only(b, OP_PROG_CONFIRM);
 	if (!ret)
@@ -1176,6 +1400,59 @@ static int apple_ppn_probe(struct platform_device *pdev)
 	if (!p->bus[0].fmi || !p->bus[1].fmi)
 		return -ENOMEM;
 
+	/* Snapshot iBEC's live Toggle-DDR calibration before bringup resets FMC. */
+	{
+		int i;
+
+		for (i = 0; i < NBUS; i++) {
+			struct ppn_bus *b = &p->bus[i];
+			u32 on = rd(b, C_ON);
+			u32 ifc = rd(b, C_IF_CTRL);
+			u32 d70 = rd(b, C_DDR_70);
+			u32 d74 = rd(b, C_DDR_74);
+			u32 d78 = rd(b, C_DDR_78);
+
+			dev_info(dev, "bus %d iBEC state: on=%u if_ctrl=%08x ddr=%08x %08x %08x\n",
+				 i, on, ifc, d70, d74, d78);
+			if (on == ON_DDR && d70) {
+				b->has_ddr = true;
+				b->ddr_if_ctrl = ifc;
+				b->ddr_70 = d70;
+				b->ddr_74 = d74;
+				b->ddr_78 = d78;
+			}
+		}
+	}
+
+	/* Map A5 CDMA for channels 5 (FMI0) and 7 (FMI1); fall back to PIO on error. */
+	if (!dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32))) {
+		void __iomem *cdma = devm_ioremap(dev, CDMA_BASE, CDMA_WINDOW);
+
+		if (cdma) {
+			static const unsigned int chs[NBUS] = { CDMA_FMI0_CH, CDMA_FMI1_CH };
+			static const unsigned int reqs[NBUS] = { CDMA_FMI0_REQ, CDMA_FMI1_REQ };
+			static const u32 fifos[NBUS] = { FMI0_BASE + F_DATA, FMI1_BASE + F_DATA };
+			int i;
+
+			for (i = 0; i < NBUS; i++) {
+				struct ppn_bus *b = &p->bus[i];
+
+				b->cdma = cdma;
+				b->dma_ch = chs[i];
+				b->dma_req = reqs[i];
+				b->fifo_phys = fifos[i];
+				b->dma_cmds = dmam_alloc_coherent(dev, 64, &b->dma_cmds_phys,
+								  GFP_KERNEL);
+				b->dma_buf = dmam_alloc_coherent(dev, 4 * RAW_UNIT_BYTES,
+								 &b->dma_buf_phys, GFP_KERNEL);
+				if (!b->dma_cmds || !b->dma_buf) {
+					b->dma_buf = NULL;
+					b->dma_cmds = NULL;
+				}
+			}
+		}
+	}
+
 	ret = ppn_bringup(p);
 	if (ret)
 		return ret;
@@ -1184,7 +1461,9 @@ static int apple_ppn_probe(struct platform_device *pdev)
 	ppn_singleton = p;
 	mutex_unlock(&ppn_global_lock);
 	platform_set_drvdata(pdev, p);
-	dev_info(dev, "PPN controller ready (PIO%s)\n",
+	dev_info(dev, "PPN controller ready (%s, %s%s)\n",
+		 (use_dma && p->bus[0].dma_buf && p->bus[1].dma_buf) ? "CDMA" : "PIO",
+		 (p->bus[0].ddr_active && p->bus[1].ddr_active) ? "Toggle-DDR" : "SDR",
 		 allow_write ? ", program/erase enabled" : ", read-only");
 	return 0;
 }
