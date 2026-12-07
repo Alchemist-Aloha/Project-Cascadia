@@ -34,7 +34,7 @@ S="$ROOT/build/nand-volume"
 KERNEL="${KERNEL:-$ROOT/build/linux}"
 IMAGE="${IMAGE:-cascadia-build}"
 PY="${PYTHON_UNICORN:-python3}"
-LINUX_HOST="${LINUX_HOST:-root@10.55.0.2}"
+LINUX_HOST="${LINUX_HOST:-root@10.56.0.2}"
 BOUND=15854493696
 HFS_MARGIN=262144        # blocks free after a shrink (1 GiB), spec 6.4 step 1
 mkdir -p "$S"

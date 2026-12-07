@@ -3,7 +3,7 @@
 # default) or the host (a USB-serial adapter, a keyboard, a disk).
 #
 #   usb-host on       the port becomes the host
-#   usb-host off      back to the gadget (usb0 10.55.0.2, ttyGS0)
+#   usb-host off      back to the gadget (usb0 10.56.0.2, ttyGS0)
 #   usb-host status   which role, what is on the port, whether VBUS is up
 #
 # The host is not dwc2 (the gadget's controller cannot be one here) but EHCI
@@ -90,7 +90,7 @@ case "${1:-status}" in
         i=0
         while [ ! -d /sys/class/net/usb0 ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
         ip link set usb0 up 2>/dev/null
-        ip addr add 10.55.0.2/24 dev usb0 2>/dev/null
+        ip addr add 10.56.0.2/24 dev usb0 2>/dev/null
         acm_console
         echo "role: gadget (usb0 $(ip -o -4 addr show usb0 2>/dev/null | awk '{print $4}'))" ;;
     status) status ;;

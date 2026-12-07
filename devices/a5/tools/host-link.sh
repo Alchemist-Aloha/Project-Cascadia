@@ -29,8 +29,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-IP_HOST="${IP_HOST:-10.55.0.1}"
-IP_DEV="${IP_DEV:-10.55.0.2}"
+IP_HOST="${IP_HOST:-10.56.0.1}"
+IP_DEV="${IP_DEV:-10.56.0.2}"
 LINK_WAIT="${LINK_WAIT:-180}"
 
 # One source of truth for the MAC: the bootargs the device actually boots with.

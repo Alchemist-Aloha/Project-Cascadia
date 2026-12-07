@@ -18,17 +18,32 @@ dwc2_hsotg_wakeup() using DCTL_RMTWKUPSIG, and trigger
 usb_gadget_wakeup() from f_hidg_write() when usb_ep_queue() returns
 -EAGAIN.
 
+Safety guards in dwc2_hsotg_wakeup():
+- Refuse wakeup from hard IRQ context (prevents gether_suspend() inside
+  dwc2_handle_usb_suspend_intr() from spinning mdelay(5) in hard IRQ and
+  re-entering composite_resume() while a powered-off host never drains
+  tx_qlen).
+- Refuse wakeup when disconnected or in DWC2_L3 so L3 is never forced to
+  L0.
+- Rate-limit L2 remote wakeup pulses (1 s) so background usb0 traffic
+  cannot livelock the CPU when the host is powered off.
+- Do not prematurely set lx_state = DWC2_L0 or call composite_resume()
+  before the host actually resumes the bus (GINTSTS_WKUPINT handles
+  that).
+- Clear remote_wakeup_allowed in dwc2_hsotg_disconnect() per USB 2.0
+  9.1.1.6.
+
 ---
- drivers/usb/dwc2/core_intr.c          |  5 ++++
- drivers/usb/dwc2/gadget.c             | 54 +++++++++++++++++++++++++++
- drivers/usb/gadget/function/f_hid.c   |  6 +++
- 3 files changed, 65 insertions(+)
+ drivers/usb/dwc2/core_intr.c        |  6 +++
+ drivers/usb/dwc2/gadget.c           | 70 +++++++++++++++++++++++++++++
+ drivers/usb/gadget/function/f_hid.c |  8 ++++
+ 3 files changed, 84 insertions(+)
 
 diff --git a/drivers/usb/dwc2/core_intr.c b/drivers/usb/dwc2/core_intr.c
 index 1111111..2222222 100644
 --- a/drivers/usb/dwc2/core_intr.c
 +++ b/drivers/usb/dwc2/core_intr.c
-@@ -462,6 +462,12 @@ static void dwc2_handle_wakeup_detected_intr(struct dwc2_hsotg *hsotg)
+@@ -462,6 +462,13 @@ static void dwc2_handle_wakeup_detected_intr(struct dwc2_hsotg *hsotg)
  			    DWC2_POWER_DOWN_PARAM_NONE && hsotg->bus_suspended &&
  			    !hsotg->params.no_clock_gating)
  				dwc2_gadget_exit_clock_gating(hsotg, 0);
@@ -36,6 +51,7 @@ index 1111111..2222222 100644
 +				 DWC2_POWER_DOWN_PARAM_NONE &&
 +				 hsotg->params.no_clock_gating) {
 +				hsotg->lx_state = DWC2_L0;
++				hsotg->bus_suspended = false;
 +				call_gadget(hsotg, resume);
 +			}
  		} else {
@@ -45,18 +61,39 @@ diff --git a/drivers/usb/dwc2/gadget.c b/drivers/usb/dwc2/gadget.c
 index 1111111..2222222 100644
 --- a/drivers/usb/dwc2/gadget.c
 +++ b/drivers/usb/dwc2/gadget.c
-@@ -4868,8 +4868,64 @@ static void dwc2_gadget_set_speed(struct usb_gadget *g,
+@@ -3320,6 +3320,7 @@ void dwc2_hsotg_disconnect(struct dwc2_hsotg *hsotg)
+ 
+ 	hsotg->connected = 0;
+ 	hsotg->test_mode = 0;
++	hsotg->remote_wakeup_allowed = 0;
+ 
+ 	/* all endpoints should be shutdown */
+ 	for (ep = 0; ep < hsotg->num_of_eps; ep++) {
+@@ -4868,8 +4869,83 @@ static void dwc2_gadget_set_speed(struct usb_gadget *g,
  	spin_unlock_irqrestore(&hsotg->lock, flags);
  }
  
 +static int dwc2_hsotg_wakeup(struct usb_gadget *gadget)
 +{
++	static unsigned long last_wakeup;
 +	struct dwc2_hsotg *hsotg = to_hsotg(gadget);
 +	unsigned long flags;
 +	u32 dctl;
 +	u32 dsts;
 +
++	/*
++	 * Never drive a blocking 5 ms remote-wakeup pulse from hard IRQ
++	 * context (e.g. gether_suspend() called inside USBSUSP IRQ).
++	 */
++	if (in_hardirq())
++		return -EAGAIN;
++
 +	spin_lock_irqsave(&hsotg->lock, flags);
++
++	if (!hsotg->connected || hsotg->lx_state == DWC2_L3) {
++		spin_unlock_irqrestore(&hsotg->lock, flags);
++		return -ENOTCONN;
++	}
 +
 +	if (!hsotg->remote_wakeup_allowed) {
 +		dev_dbg(hsotg->dev, "%s: remote wakeup not allowed\n", __func__);
@@ -78,12 +115,21 @@ index 1111111..2222222 100644
 +	dsts = dwc2_readl(hsotg, DSTS);
 +	if (!(dsts & DSTS_SUSPSTS)) {
 +		hsotg->lx_state = DWC2_L0;
++		hsotg->bus_suspended = false;
 +		spin_unlock_irqrestore(&hsotg->lock, flags);
 +		return 0;
 +	}
 +
++	if (last_wakeup && time_before(jiffies, last_wakeup + HZ)) {
++		spin_unlock_irqrestore(&hsotg->lock, flags);
++		return -EBUSY;
++	}
++	last_wakeup = jiffies;
++
 +	/*
 +	 * USB 2.0 spec 7.1.7.7: drive K-state resume signaling for 1-15 ms.
++	 * Leave lx_state in DWC2_L2 until the host actually resumes the bus
++	 * and GINTSTS_WKUPINT fires.
 +	 */
 +	dctl = dwc2_readl(hsotg, DCTL);
 +	dctl |= DCTL_RMTWKUPSIG;
@@ -96,9 +142,6 @@ index 1111111..2222222 100644
 +	dctl = dwc2_readl(hsotg, DCTL);
 +	dctl &= ~DCTL_RMTWKUPSIG;
 +	dwc2_writel(hsotg, dctl, DCTL);
-+
-+	hsotg->lx_state = DWC2_L0;
-+	call_gadget(hsotg, resume);
 +	spin_unlock_irqrestore(&hsotg->lock, flags);
 +
 +	return 0;
@@ -114,15 +157,25 @@ diff --git a/drivers/usb/gadget/function/f_hid.c b/drivers/usb/gadget/function/f
 index 1111111..2222222 100644
 --- a/drivers/usb/gadget/function/f_hid.c
 +++ b/drivers/usb/gadget/function/f_hid.c
-@@ -524,6 +524,12 @@ try_again:
+@@ -5,6 +5,7 @@
+  * Copyright (C) 2010 Fabien Chouteau <fabien.chouteau@barco.com>
+  */
+ 
++#include <linux/delay.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/hid.h>
+@@ -524,6 +525,14 @@ try_again:
  	}
  
  	status = usb_ep_queue(hidg->in_ep, req, GFP_ATOMIC);
 +	if (status == -EAGAIN && hidg->func.config && hidg->func.config->cdev) {
 +		int wake_ret = usb_gadget_wakeup(hidg->func.config->cdev->gadget);
 +
-+		if (wake_ret == 0)
++		if (wake_ret == 0) {
++			msleep(25);
 +			status = usb_ep_queue(hidg->in_ep, req, GFP_ATOMIC);
++		}
 +	}
  	if (status < 0)
  		goto release_write_pending;

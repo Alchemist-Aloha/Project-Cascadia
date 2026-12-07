@@ -21,7 +21,7 @@ msg() { echo "$*" > /dev/kmsg; }
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/root USER=root LOGNAME=root SHELL=/bin/sh
 
-IP_DEV="${IP_DEV:-10.55.0.2}"
+IP_DEV="${IP_DEV:-10.56.0.2}"
 
 # /run and /tmp in RAM.  On the NFS root they were plain directories on the
 # server: every boot inherited the last one's sockets, pid files and udev
@@ -344,9 +344,26 @@ if [ -e /sys/block/zram0/disksize ] && ! grep -q '^/dev/zram0 ' /proc/swaps; the
     kb=$(awk '/^MemTotal:/ { print int($2 / 2) }' /proc/meminfo)
     if echo "${kb}K" > /sys/block/zram0/disksize && mkswap /dev/zram0 >/dev/null &&
         swapon -p 100 /dev/zram0; then
+        echo 100 > /proc/sys/vm/swappiness 2>/dev/null || true
+        echo 0   > /proc/sys/vm/page-cluster 2>/dev/null || true
         msg "P105: zram swap ${kb} KiB on /dev/zram0"
     else
         msg "P105: zram swap setup failed"
+    fi
+fi
+
+# ----------------------------------------------------------- dbus / upower ---
+# System D-Bus + UPower daemon: exposes the battery and its kernel
+# charge_control_{start,end}_threshold (70..80%) to upower and desktop apps.
+if [ -x /usr/bin/dbus-daemon ]; then
+    mkdir -p /run/dbus
+    rm -f /run/dbus/dbus.pid /run/dbus/system_bus_socket
+    command -v dbus-uuidgen >/dev/null 2>&1 && dbus-uuidgen --ensure 2>/dev/null || true
+    /usr/bin/dbus-daemon --system --fork 2>/dev/null &&
+        msg "P105: dbus-daemon (system) started"
+    if [ -x /usr/libexec/upowerd ] && [ -S /run/dbus/system_bus_socket ]; then
+        setsid /usr/libexec/upowerd >/tmp/upowerd.log 2>&1 </dev/null &
+        msg "P105: upowerd started (/tmp/upowerd.log)"
     fi
 fi
 

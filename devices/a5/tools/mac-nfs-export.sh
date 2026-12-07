@@ -31,9 +31,9 @@ DST="${DST:-$HOME/cascadia-root}"          # deliberately not under Desktop/Docu
 # (./cascadia a5 desktop-root), else a release's (./cascadia a5 get).
 DESKTOP_TAR="${DESKTOP_TAR:-$ROOT/build/desktop-root.tar}"
 [ -f "$DESKTOP_TAR" ] || DESKTOP_TAR="$ROOT/build/prebuilt/current/desktop-root.tar.xz"
-LAN_NET="${LAN_NET:-10.55.0.0}"
+LAN_NET="${LAN_NET:-10.56.0.0}"
 LAN_MASK="${LAN_MASK:-255.255.255.0}"
-IP_HOST="${IP_HOST:-10.55.0.1}"
+IP_HOST="${IP_HOST:-10.56.0.1}"
 
 # Our line in /etc/exports is identified by the exported path and nothing else.
 # There is no marker comment because macOS cannot carry one: exports(5) says

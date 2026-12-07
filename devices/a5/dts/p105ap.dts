@@ -146,6 +146,18 @@
 			reg = <0x80000000 0x1000>;
 			no-map;
 		};
+
+		/*
+		 * Persistent RAM log (pstore/ramoops) below the framebuffer so
+		 * kernel panics and console logs survive a hard reset/freeze.
+		 */
+		ramoops@9f600000 {
+			compatible = "ramoops";
+			reg = <0x9f600000 0x40000>;
+			record-size = <0x10000>;
+			console-size = <0x20000>;
+			pmsg-size = <0x10000>;
+		};
 	};
 
 	/*

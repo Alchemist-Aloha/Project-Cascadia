@@ -19,7 +19,7 @@
 # else drops forwarded traffic.
 set -euo pipefail
 
-LAN="${LAN:-10.55.0.0/24}"
+LAN="${LAN:-10.56.0.0/24}"
 TAG=cascadia
 STATE="${XDG_RUNTIME_DIR:-/tmp}/cascadia-ip_forward"   # the value `on` found, for `off`
 

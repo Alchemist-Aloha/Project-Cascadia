@@ -19,7 +19,7 @@
 #   ./cascadia a5 firmware    patch iBSS/iBEC out of a stock IPSW
 #   ./cascadia a5 mtcal       this iPad's own touch calibration, from its iOS (optional)
 #   ./cascadia a5 flash       boot the device over USB (Pi Pico, or --kdfu from iOS)
-#   ./cascadia a5 link        give this host 10.55.0.1 on the device's link (flash does it)
+#   ./cascadia a5 link        give this host 10.56.0.1 on the device's link (flash does it)
 #   ./cascadia a5 net on|off  share this host's internet with it  (macOS or Linux)
 #   ./cascadia a5 nfs on|off  export a root filesystem to it      (macOS or Linux)
 #   ./cascadia a5 desktop-root  a root with labwc, the GPU's Mesa and pack, SuperTux,
@@ -577,9 +577,9 @@ cmd_ssh() {
     [ -f "$HOME/.ssh/cascadia" ] && key=(-i "$HOME/.ssh/cascadia")
     mkdir -p "$ROOT/build"
     ssh ${key[@]+"${key[@]}"} -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR \
-        -o UserKnownHostsFile="$ROOT/build/known_hosts" "root@${IPAD:-10.55.0.2}" "$@" || rc=$?
+        -o UserKnownHostsFile="$ROOT/build/known_hosts" "root@${IPAD:-10.56.0.2}" "$@" || rc=$?
     if [ $rc = 255 ]; then
-        echo "no ssh to ${IPAD:-10.55.0.2}.  Booted and on the cable?  ./cascadia a5 link gives this" >&2
+        echo "no ssh to ${IPAD:-10.56.0.2}.  Booted and on the cable?  ./cascadia a5 link gives this" >&2
         echo "computer its address on the iPad's link (flash does it at every boot)." >&2
     fi
     return $rc
@@ -950,7 +950,7 @@ cmd_build() {
     # on the glass with no console over the cable, no 10.55.0.2 and no ssh.
     # LC_ALL=C because BSD grep in a UTF-8 locale silently skips regions of a
     # binary it cannot decode.
-    for s in "P105: stage1 start" p105-stage2 ttyGS0 10.55.0.2; do
+    for s in "P105: stage1 start" p105-stage2 ttyGS0 10.56.0.2; do
         LC_ALL=C grep -aFq "$s" "$CPIO" \
             || fail "the archive has no '$s' -- build/initramfs-root is not what ./cascadia a5 rootfs builds"
     done

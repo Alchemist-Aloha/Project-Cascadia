@@ -1,0 +1,98 @@
+From: Project Cascadia <cascadia@local>
+Subject: [PATCH] usb: dwc2: re-arm EP0 on consecutive resets and handle L2 reset cleanly
+
+Two issues in dwc2_hsotg_irq() break USB enumeration on Apple A5 during
+boot and across host cold-boot / UEFI-to-Linux handoff:
+
+1. On a USB reset while hsotg->connected == 0 (for example, back-to-back
+   resets during initial enumeration or right after dwc2_s5l_new_session()),
+   dwc2_hsotg_disconnect() returns early and
+   dwc2_hsotg_core_init_disconnected() is skipped, leaving hsotg->ctrl_req
+   queued on eps_out[0]->queue.  Because the DWC2 hardware sets NAK on OUT
+   endpoints on USB reset, the subsequent GINTSTS_ENUMDONE ->
+   dwc2_hsotg_enqueue_setup() sees !list_empty(&hs_req->queue) and returns
+   without re-arming DOEPCTL0 (DXEPCTL_CNAK | DXEPCTL_EPENA).  EP0 then
+   times out (-110 / -71) on every subsequent host retry.
+
+   Also, if GINTSTS_RESETDET transitions lx_state to L0 and
+   dwc2_hsotg_disconnect() sets lx_state = DWC2_L3 while BSESVLD is
+   momentarily clear, lx_state stays stuck in L3 and EP0 queueing fails
+   with -EAGAIN.
+
+2. On Apple A5 (power_down == NONE, no_clock_gating == true), a USB reset
+   arriving while in DWC2_L2 (bus suspend) does not mean a session request
+   was missed -- the core was never powered down or clock-gated.  Calling
+   dwc2_s5l_new_session() for L2 issued a core reset and a 3 ms
+   DCTL_SFTDISCON in the middle of the host's 50 ms SE0 reset.  Only
+   DWC2_L3 needs dwc2_s5l_new_session(); L2 can transition straight to L0
+   and let the normal USBRST path complete.
+
+Always clear remote_wakeup_allowed on USB reset, evict any stale EP0
+request when dwc2_hsotg_core_init_disconnected() is not run so ENUMDONE
+re-arms DOEPCTL0, and only invoke dwc2_s5l_new_session() from DWC2_L3.
+
+---
+ drivers/usb/dwc2/gadget.c | 20 +++++++++++++++++---
+ 1 file changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/usb/dwc2/gadget.c b/drivers/usb/dwc2/gadget.c
+index 1111111..2222222 100644
+--- a/drivers/usb/dwc2/gadget.c
++++ b/drivers/usb/dwc2/gadget.c
+@@ -3810,10 +3810,16 @@ irq_retry:
+ #ifdef CONFIG_ARCH_APPLE_S5L
+ 		/* The session request was missed: start the session now.  The
+ 		 * host sees a disconnect and a connect and enumerates again --
+-		 * with the core in L0 this time.  The rest of this pass belongs
+-		 * to the core as it was before the reinit; drop it. */
+-		if (hsotg->lx_state != DWC2_L0) {
++		 * with the core in L0 this time.  Only L3 (session ended) needs
++		 * a new session; L2 (bus suspend with no_clock_gating) is still
++		 * powered and can proceed through the normal USBRST path. */
++		if (hsotg->lx_state == DWC2_L2 &&
++		    hsotg->params.power_down == DWC2_POWER_DOWN_PARAM_NONE &&
++		    hsotg->params.no_clock_gating) {
++			hsotg->lx_state = DWC2_L0;
++			hsotg->bus_suspended = false;
++		} else if (hsotg->lx_state != DWC2_L0) {
+ 			dev_info(hsotg->dev, "USB reset out of L0: the session request was missed\n");
+ 			dwc2_writel(hsotg, GINTSTS_USBRST | GINTSTS_RESETDET |
+ 				    GINTSTS_ENUMDONE, GINTSTS);
+ 			dwc2_s5l_new_session(hsotg);
+@@ -3831,11 +3836,21 @@ irq_retry:
+ 		/* Report disconnection if it is not already done. */
+ 		dwc2_hsotg_disconnect(hsotg);
+ 
++		hsotg->remote_wakeup_allowed = 0;
++
+ 		/* Reset device address to zero */
+ 		dwc2_clear_bit(hsotg, DCFG, DCFG_DEVADDR_MASK);
+ 
+-		if (usb_status & GOTGCTL_BSESVLD && connected)
++		if (usb_status & GOTGCTL_BSESVLD && connected) {
+ 			dwc2_hsotg_core_init_disconnected(hsotg, true);
++		} else {
++			/*
++			 * Drop any stale EP0 setup request so ENUMDONE
++			 * re-arms DOEPCTL0 after hardware sets NAK on reset.
++			 */
++			kill_all_requests(hsotg, hsotg->eps_out[0], -ECONNRESET);
++			hsotg->lx_state = DWC2_L0;
++		}
+ 	}
+ 
+ 	if (gintsts & GINTSTS_ENUMDONE) {
+@@ -5255,6 +5269,13 @@ int dwc2_gadget_init(struct dwc2_hsotg *hsotg)
+ 					  epnum, 0);
+ 	}
+ 
++	/*
++	 * Keep D+ disconnected until a gadget driver binds (e.g. ConfigFS
++	 * in /init), so the host does not hit -110 timeouts against iBEC's
++	 * leftover pull-up during kernel boot.
++	 */
++	dwc2_hsotg_core_disconnect(hsotg);
++
+ 	dwc2_hsotg_dump(hsotg);
+ 
+ 	return 0;

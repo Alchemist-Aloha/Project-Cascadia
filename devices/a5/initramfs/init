@@ -156,9 +156,9 @@ done
 # g_cdc gives both halves of the port: usb0 (CDC ECM) and /dev/ttyGS0 (ACM).
 # Static addressing: no DHCP server in this initramfs, it is a point-to-point
 # link, and the MACs are pinned in bootargs so the host keeps one interface
-# name across boots.  10.55.0.0/24 stays clear of the usual home ranges.
-IP_DEV=10.55.0.2
-IP_HOST=10.55.0.1
+# name across boots.  10.56.0.0/24 stays clear of the usual home ranges.
+IP_DEV=10.56.0.2
+IP_HOST=10.56.0.1
 IP_PFX=24
 
 msg "P105: net interfaces: $(ls /sys/class/net 2>/dev/null | tr '\n' ' ')"

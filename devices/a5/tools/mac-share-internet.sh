@@ -24,7 +24,7 @@ set -euo pipefail
 ANCHOR="com.apple/cascadia"
 RULES="/etc/pf.anchors/cascadia"
 TOKENFILE="${TMPDIR:-/tmp}/cascadia-pf.token"
-LAN="${LAN:-10.55.0.0/24}"
+LAN="${LAN:-10.56.0.0/24}"
 
 [ "$(uname -s)" = "Darwin" ] || { echo "this one runs on the Mac, not the device" >&2; exit 1; }
 

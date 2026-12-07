@@ -23,7 +23,7 @@ lx_ssh() {
     ssh ${key[@]+"${key[@]}"} -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
         -o UserKnownHostsFile="$ROOT/build/known_hosts" -o LogLevel=ERROR "$@"
 }
-lx_up() { lx_ssh -o ConnectTimeout=4 root@10.55.0.2 true </dev/null >/dev/null 2>&1; }
+lx_up() { lx_ssh -o ConnectTimeout=4 root@10.56.0.2 true </dev/null >/dev/null 2>&1; }
 
 # NAND or NFS, asked once.  Only "NAND1" / "NFS1" are taken: the 1 says the
 # warning was read.
@@ -117,16 +117,16 @@ nand_boot_linux() {   # [BUNDLE_DIR]
     note "booting Linux over the cable (about a minute)"
     FLASH_OUT="${1:-}" isub flash --kdfu
     for i in $(seq 1 40); do lx_up && return 0; sleep 3; done
-    note "no ssh to 10.55.0.2 yet: setting up this computer's side of the cable link"
+    note "no ssh to 10.56.0.2 yet: setting up this computer's side of the cable link"
     isub link
     for i in $(seq 1 20); do lx_up && return 0; sleep 3; done
-    fail "Linux did not answer on 10.55.0.2.  Is its screen up?  Run ./cascadia a5 install again once it is (it carries on)"
+    fail "Linux did not answer on 10.56.0.2.  Is its screen up?  Run ./cascadia a5 install again once it is (it carries on)"
 }
 
 # Linux -> iOS: with the cable in, a reboot comes back in iOS.
 nand_back_to_ios() {
     note "restarting the iPad into iOS"
-    lx_ssh -o ConnectTimeout=5 root@10.55.0.2 'sync; reboot' </dev/null >/dev/null 2>&1 || true
+    lx_ssh -o ConnectTimeout=5 root@10.56.0.2 'sync; reboot' </dev/null >/dev/null 2>&1 || true
     echo "    Wait for iOS, unlock it (keep the cable in)."
     ask "iOS is up and unlocked?" || fail "run ./cascadia a5 install again when it is"
 }

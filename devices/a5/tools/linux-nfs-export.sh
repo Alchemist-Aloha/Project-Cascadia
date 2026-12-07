@@ -29,8 +29,8 @@ DESKTOP_TAR="${DESKTOP_TAR:-$ROOT/build/desktop-root.tar}"
 DST="${DST:-/srv/cascadia-root}"           # not under $HOME: a 0700 home, an
                                            # encrypted one or a systemd-homed one
                                            # is no place for nfsd
-LAN="${LAN:-10.55.0.0/24}"
-IP_HOST="${IP_HOST:-10.55.0.1}"
+LAN="${LAN:-10.56.0.0/24}"
+IP_HOST="${IP_HOST:-10.56.0.1}"
 EXPORTS=/etc/exports.d/cascadia.exports
 
 [ "$(uname -s)" = "Linux" ] || { echo "this one runs on a Linux host; on macOS it is mac-nfs-export.sh" >&2; exit 1; }
