@@ -158,6 +158,18 @@ struct sftl_prog {
 	const u8 *meta;
 };
 
+struct sftl_read_req {
+	u8 bank;
+	bool slc;
+	u16 block;
+	u16 page;
+	u8 *data;
+	u8 *meta;
+	u8 status;
+};
+
+#define SFTL_RD_BATCH		16u
+
 /*
  * What the core needs from the device below.  read_page() returns a negative
  * errno only when no status could be had at all; status bytes are handed back
@@ -168,6 +180,7 @@ struct sftl_ops {
 	int (*read_page)(void *hw, unsigned int bank, unsigned int block,
 			 unsigned int page, bool slc, u8 *data, u8 *meta,
 			 u8 *status);
+	int (*read_pages)(void *hw, struct sftl_read_req *reqs, unsigned int n);
 	int (*erase_block)(void *hw, unsigned int bank, unsigned int block);
 	int (*program)(void *hw, const struct sftl_prog *pages, unsigned int n);
 };
@@ -330,6 +343,8 @@ struct sftl {
 	u8 cache_bank;
 	u16 cache_block;
 	u16 cache_page;
+	u8 *rd_data;
+	u8 *rd_meta;
 
 	struct sftl_writer *wr;
 };
@@ -451,6 +466,7 @@ int sftl_load_context(struct sftl *fs);
 int sftl_replay(struct sftl *fs);
 int sftl_mount(struct sftl *fs);
 int sftl_read_lba(struct sftl *fs, u32 lba, u8 *out, u8 *meta16);
+int sftl_read_lbas(struct sftl *fs, const u32 *lbas, u32 count, u8 *out);
 int sftl_read_vba(struct sftl *fs, u32 vba, u8 *data, u8 *meta16);
 int sftl_read_page_cached(struct sftl *fs, u32 bank, u32 block, u32 page,
 			  u8 *data, u8 *meta);

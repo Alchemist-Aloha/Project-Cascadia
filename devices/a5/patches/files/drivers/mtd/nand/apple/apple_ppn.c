@@ -506,15 +506,12 @@ static int rx_unit(const struct ppn_bus *b, u8 *data, u8 *meta)
 	return 0;
 }
 
-static int cdma_xfer_page(const struct apple_ppn *p, const struct ppn_bus *b,
-			  unsigned int units, bool to_dev)
+static void cdma_start_page(const struct ppn_bus *b, unsigned int units, bool to_dev)
 {
 	void __iomem *ch = b->cdma + CDMA_CH(b->dma_ch);
 	u32 len = units * RAW_UNIT_BYTES;
 	u32 dcr = (b->dma_req << 16) | CDMA_DCR_BURST8 | CDMA_DCR_WORD32 |
 		  (to_dev ? CDMA_DCR_TO_DEV : 0);
-	u32 csr, err, dbr;
-	int ret;
 
 	/* Descriptor 0: single coherent page buffer; Descriptor 1: HALT. */
 	b->dma_cmds[0] = cpu_to_le32((u32)(b->dma_cmds_phys + 32));
@@ -538,36 +535,64 @@ static int cdma_xfer_page(const struct apple_ppn *p, const struct ppn_bus *b,
 	wr(b, F_CONFIG, PIO_CONFIG_DATA);
 	wr(b, F_PIO, (UNIT_SECTOR_BYTES << 8) | (units * UNIT_SECTORS));
 	wr(b, F_CONTROL, to_dev ? CONTROL_TX : CONTROL_RX);
+}
 
-	ret = readl_poll_timeout(ch + CDMA_CSR, csr,
-				 !(csr & CDMA_CSR_RUNNING) ||
-				 (csr & (CDMA_CSR_CIR | CDMA_CSR_ERR)),
-				 10, WAIT_PHASE_US);
-	dbr = readl(ch + CDMA_DBR);
-	err = readl(ch + CDMA_ERR);
+static inline bool cdma_is_done(const struct ppn_bus *b, u32 *csr_out)
+{
+	u32 csr = readl(b->cdma + CDMA_CH(b->dma_ch) + CDMA_CSR);
+
+	*csr_out = csr;
+	return !(csr & CDMA_CSR_RUNNING) || (csr & (CDMA_CSR_CIR | CDMA_CSR_ERR));
+}
+
+static int cdma_finish_page(const struct apple_ppn *p, const struct ppn_bus *b,
+			    u32 csr, bool to_dev)
+{
+	void __iomem *ch = b->cdma + CDMA_CH(b->dma_ch);
+	u32 dbr = readl(ch + CDMA_DBR);
+	u32 err = readl(ch + CDMA_ERR);
+
 	writel(CDMA_CSR_CLEAR, ch + CDMA_CSR);
-
-	if (ret || (csr & CDMA_CSR_ERR) || dbr) {
+	if ((csr & CDMA_CSR_ERR) || dbr) {
 		writel(CDMA_CSR_ABORT, ch + CDMA_CSR);
-		dev_err(p->dev, "CDMA ch %u %s failed: ret=%d csr=%08x dbr=%u err=%08x fmi_st=%08x\n",
-			b->dma_ch, to_dev ? "TX" : "RX", ret, csr, dbr, err,
+		dev_err(p->dev, "CDMA ch %u %s failed: csr=%08x dbr=%u err=%08x fmi_st=%08x\n",
+			b->dma_ch, to_dev ? "TX" : "RX", csr, dbr, err,
 			rd(b, F_STATUS));
-		return ret ? ret : -EIO;
+		return -EIO;
 	}
 	if (to_dev)
 		return wait_tx_done(b);
 	return 0;
 }
 
-static int rx_page_dma(const struct apple_ppn *p, const struct ppn_bus *b,
-		       u8 *data, u8 *meta, unsigned int units)
+static int cdma_xfer_page(const struct apple_ppn *p, const struct ppn_bus *b,
+			  unsigned int units, bool to_dev)
 {
-	unsigned int u;
+	void __iomem *ch = b->cdma + CDMA_CH(b->dma_ch);
+	u32 csr;
 	int ret;
 
-	ret = cdma_xfer_page(p, b, units, false);
-	if (ret)
+	cdma_start_page(b, units, to_dev);
+	ret = readl_poll_timeout(ch + CDMA_CSR, csr,
+				 !(csr & CDMA_CSR_RUNNING) ||
+				 (csr & (CDMA_CSR_CIR | CDMA_CSR_ERR)),
+				 10, WAIT_PHASE_US);
+	if (ret) {
+		writel(CDMA_CSR_ABORT, ch + CDMA_CSR);
+		writel(CDMA_CSR_CLEAR, ch + CDMA_CSR);
+		dev_err(p->dev, "CDMA ch %u %s timeout: csr=%08x dbr=%u err=%08x fmi_st=%08x\n",
+			b->dma_ch, to_dev ? "TX" : "RX", csr, readl(ch + CDMA_DBR),
+			readl(ch + CDMA_ERR), rd(b, F_STATUS));
 		return ret;
+	}
+	return cdma_finish_page(p, b, csr, to_dev);
+}
+
+static void deinterleave_page(const struct ppn_bus *b, u8 *data, u8 *meta,
+			      unsigned int units)
+{
+	unsigned int u;
+
 	rmb();
 	for (u = 0; u < units; u++) {
 		const u8 *r = b->dma_buf + u * RAW_UNIT_BYTES;
@@ -579,6 +604,17 @@ static int rx_page_dma(const struct apple_ppn *p, const struct ppn_bus *b,
 		memcpy(d + RAW_UNIT_DATA1, r + RAW_UNIT_DATA1 + RAW_UNIT_META,
 		       RAW_UNIT_DATA2);
 	}
+}
+
+static int rx_page_dma(const struct apple_ppn *p, const struct ppn_bus *b,
+		       u8 *data, u8 *meta, unsigned int units)
+{
+	int ret;
+
+	ret = cdma_xfer_page(p, b, units, false);
+	if (ret)
+		return ret;
+	deinterleave_page(b, data, meta, units);
 	return 0;
 }
 
@@ -1140,6 +1176,190 @@ out:
 	return ret;
 }
 EXPORT_SYMBOL_GPL(apple_ppn_read_page);
+
+/* Issue a page read and arm the hardware status poll (does not wait). */
+static int read_issue(const struct apple_ppn *p, const struct ppn_bus *b,
+		      const struct sftl_read_req *req)
+{
+	int ret;
+
+	bus_soft_reset(b);
+	ce_select(b);
+	clear_events(b);
+	ret = cmd_read_full(b, make_row(p, req->bank >> 1, req->block, req->page, req->slc),
+			    p->geo.units, p->geo.full_addr_bytes);
+	if (ret)
+		return ret;
+	wr(b, C_CMD, OP_RAW_STATUS);
+	wr(b, C_RW_CTRL, RW_CMD1 | RW_CMD2);
+	ret = wait_phase(b, RW_CMD1 | RW_CMD2);
+	if (ret)
+		return ret;
+	poll_start(b);
+	return 0;
+}
+
+/*
+ * Dual-bus overlapped page reads: overlaps both NAND array read (tR) and
+ * CDMA transfers across Bus 0 and Bus 1 simultaneously.
+ */
+int apple_ppn_read_pages(struct apple_ppn *p, struct sftl_read_req *reqs, unsigned int n)
+{
+	enum { RD_IDLE = 0, RD_POLL, RD_DMA } st[NBUS] = { RD_IDLE, RD_IDLE };
+	unsigned int next[NBUS] = { 0, 0 }, count[NBUS] = { 0, 0 };
+	struct sftl_read_req *cur[NBUS] = { NULL, NULL };
+	ktime_t started[NBUS] = { 0, 0 };
+	bool retry[SFTL_RD_BATCH];
+	bool any_retry = false;
+	unsigned int i;
+	int ret = 0;
+
+	if (!n)
+		return 0;
+	if (n == 1 || n > SFTL_RD_BATCH || !use_dma || !p->bus[0].dma_buf || !p->bus[1].dma_buf) {
+		for (i = 0; i < n; i++) {
+			ret = apple_ppn_read_page(p, reqs[i].bank, reqs[i].block,
+						  reqs[i].page, reqs[i].slc,
+						  reqs[i].data, reqs[i].meta,
+						  &reqs[i].status);
+			if (ret)
+				return ret;
+		}
+		return 0;
+	}
+
+	memset(retry, 0, sizeof(retry));
+	for (i = 0; i < n; i++) {
+		if (reqs[i].bank >= NBUS * p->geo.caus || reqs[i].block >= p->geo.blocks ||
+		    reqs[i].page >= (reqs[i].slc ? p->geo.slc_pages : p->geo.mlc_pages))
+			return -EINVAL;
+		reqs[i].status = 0;
+		count[reqs[i].bank & 1]++;
+	}
+
+	mutex_lock(&p->lock);
+	if (p->gone) {
+		mutex_unlock(&p->lock);
+		return -ENODEV;
+	}
+
+	while (next[0] < count[0] || next[1] < count[1] ||
+	       st[0] != RD_IDLE || st[1] != RD_IDLE) {
+		bool progressed = false;
+
+		for (i = 0; i < NBUS; i++) {
+			const struct ppn_bus *b = &p->bus[i];
+
+			if (st[i] == RD_DMA) {
+				u32 csr;
+
+				if (cdma_is_done(b, &csr)) {
+					int r = cdma_finish_page(p, b, csr, false);
+
+					if (!r)
+						r = cmd_only(b, OP_END);
+					ce_deselect(b);
+					bus_soft_reset(b);
+					if (r) {
+						retry[cur[i] - reqs] = true;
+						any_retry = true;
+					} else {
+						deinterleave_page(b, cur[i]->data, cur[i]->meta,
+								  p->geo.units);
+						if (p->geo.units == 2)
+							page_8k_order(cur[i]->data, cur[i]->meta);
+					}
+					cur[i] = NULL;
+					st[i] = RD_IDLE;
+					progressed = true;
+				} else if (ktime_us_delta(ktime_get(), started[i]) > WAIT_PHASE_US) {
+					void __iomem *ch = b->cdma + CDMA_CH(b->dma_ch);
+
+					writel(CDMA_CSR_ABORT, ch + CDMA_CSR);
+					writel(CDMA_CSR_CLEAR, ch + CDMA_CSR);
+					ce_deselect(b);
+					bus_soft_reset(b);
+					retry[cur[i] - reqs] = true;
+					any_retry = true;
+					cur[i] = NULL;
+					st[i] = RD_IDLE;
+					progressed = true;
+				}
+			}
+
+			if (st[i] == RD_POLL) {
+				if (poll_ready(b)) {
+					u8 status = poll_finish(b);
+
+					cur[i]->status = status;
+					if (!(status & ST_GENERAL_ERR) && !cmd_only(b, OP_DATA_OUT)) {
+						cdma_start_page(b, p->geo.units, false);
+						started[i] = ktime_get();
+						st[i] = RD_DMA;
+					} else {
+						ce_deselect(b);
+						bus_soft_reset(b);
+						retry[cur[i] - reqs] = true;
+						any_retry = true;
+						cur[i] = NULL;
+						st[i] = RD_IDLE;
+					}
+					progressed = true;
+				} else if (ktime_us_delta(ktime_get(), started[i]) > WAIT_STATUS_US) {
+					poll_abort(b);
+					ce_deselect(b);
+					bus_soft_reset(b);
+					retry[cur[i] - reqs] = true;
+					any_retry = true;
+					cur[i] = NULL;
+					st[i] = RD_IDLE;
+					progressed = true;
+				}
+			}
+
+			if (st[i] == RD_IDLE && next[i] < count[i]) {
+				unsigned int k, seen = 0;
+
+				for (k = 0; k < n; k++) {
+					if ((reqs[k].bank & 1) != i)
+						continue;
+					if (seen++ == next[i])
+						break;
+				}
+				next[i]++;
+				if (read_issue(p, b, &reqs[k])) {
+					ce_deselect(b);
+					bus_soft_reset(b);
+					retry[k] = true;
+					any_retry = true;
+				} else {
+					cur[i] = &reqs[k];
+					started[i] = ktime_get();
+					st[i] = RD_POLL;
+				}
+				progressed = true;
+			}
+		}
+		if (!progressed)
+			cpu_relax();
+	}
+	mutex_unlock(&p->lock);
+
+	if (any_retry) {
+		for (i = 0; i < n; i++) {
+			if (!retry[i])
+				continue;
+			ret = apple_ppn_read_page(p, reqs[i].bank, reqs[i].block,
+						  reqs[i].page, reqs[i].slc,
+						  reqs[i].data, reqs[i].meta,
+						  &reqs[i].status);
+			if (ret)
+				return ret;
+		}
+	}
+	return 0;
+}
+EXPORT_SYMBOL_GPL(apple_ppn_read_pages);
 
 #ifdef SFTL_NO_WRITE
 /* The read-only build carries no program or erase sequence at all. */

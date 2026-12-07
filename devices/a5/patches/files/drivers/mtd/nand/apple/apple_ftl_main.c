@@ -90,6 +90,11 @@ static int glue_read(void *hw, unsigned int bank, unsigned int block, unsigned i
 	return apple_ppn_read_page(hw, bank, block, page, slc, data, meta, status);
 }
 
+static int glue_read_pages(void *hw, struct sftl_read_req *reqs, unsigned int n)
+{
+	return apple_ppn_read_pages(hw, reqs, n);
+}
+
 static int glue_erase(void *hw, unsigned int bank, unsigned int block)
 {
 	return apple_ppn_erase(hw, bank, block);
@@ -102,6 +107,7 @@ static int glue_program(void *hw, const struct sftl_prog *pages, unsigned int n)
 
 static const struct sftl_ops ftl_glue_ops = {
 	.read_page = glue_read,
+	.read_pages = glue_read_pages,
 	.erase_block = glue_erase,
 	.program = glue_program,
 };
@@ -123,18 +129,16 @@ static int disk_to_ftl(const struct ftl_disk *d, u32 rel, u32 *lba)
 static int do_read(struct ftl_disk *d, u32 rel, u32 count, u8 *buf)
 {
 	struct ftl_instance *in = d->inst;
-	u32 i, lba;
+	u32 lbas[MAX_REQ_LBAS];
+	u32 i;
 	int ret;
 
 	for (i = 0; i < count; i++) {
-		ret = disk_to_ftl(d, rel + i, &lba);
-		if (ret)
-			return ret;
-		ret = sftl_read_lba(&in->fs, lba, buf + i * SFTL_LBA_SIZE, NULL);
+		ret = disk_to_ftl(d, rel + i, &lbas[i]);
 		if (ret)
 			return ret;
 	}
-	return 0;
+	return sftl_read_lbas(&in->fs, lbas, count, buf);
 }
 
 /* Write in maximal runs of contiguous FTL LBAs: a run ends at a chunk edge. */

@@ -183,6 +183,16 @@ int sftl_init(struct sftl *fs, const struct sftl_ops *ops, void *hw)
 	if (!fs->rec || !fs->useq || !fs->reads || !fs->stats || !fs->io_data ||
 	    !fs->io_meta || !fs->cache_data)
 		return -ENOMEM;
+	if (ops && ops->read_pages) {
+		fs->rd_data = sftl_alloc(SFTL_RD_BATCH * SFTL_PAGE_SIZE);
+		fs->rd_meta = sftl_alloc(SFTL_RD_BATCH * SFTL_META_PAGE);
+		if (!fs->rd_data || !fs->rd_meta) {
+			sftl_free(fs->rd_data);
+			sftl_free(fs->rd_meta);
+			fs->rd_data = NULL;
+			fs->rd_meta = NULL;
+		}
+	}
 	return 0;
 }
 
@@ -200,6 +210,8 @@ void sftl_exit(struct sftl *fs)
 	sftl_free(fs->io_meta);
 	sftl_free(fs->cache_data);
 	sftl_free(fs->aux_data);
+	sftl_free(fs->rd_data);
+	sftl_free(fs->rd_meta);
 	sftl_map_free(&fs->map);
 }
 
@@ -1120,6 +1132,135 @@ int sftl_read_lba(struct sftl *fs, u32 lba, u8 *out, u8 *meta16)
 	}
 	if (meta16)
 		memcpy(meta16, meta, SFTL_META_LBA);
+	return 0;
+}
+
+/*
+ * Read a batch of LBAs using dual-bus overlapped page reads when available.
+ * Deduplicates LBAs sharing a 16 KiB physical page and verifies each LBA's
+ * metadata tag just like sftl_read_lba().
+ */
+int sftl_read_lbas(struct sftl *fs, const u32 *lbas, u32 count, u8 *out)
+{
+	struct sftl_read_req reqs[SFTL_RD_BATCH];
+	struct {
+		u32 out_idx;
+		u32 lba;
+		u8 req_idx;
+		u8 slot;
+	} items[SFTL_RD_BATCH * SFTL_LBAS_PER_PAGE];
+	unsigned int nreq = 0, nitems = 0;
+	u32 i;
+	int ret;
+
+	if (!fs->ops->read_pages || !fs->rd_data || count <= 1) {
+		for (i = 0; i < count; i++) {
+			ret = sftl_read_lba(fs, lbas[i], out + i * SFTL_LBA_SIZE, NULL);
+			if (ret)
+				return ret;
+		}
+		return 0;
+	}
+
+	for (i = 0; i <= count; i++) {
+		u32 lba = 0, vba = SFTL_UNMAPPED, bank = 0, block = 0, page = 0, slot = 0;
+		bool need_add = false;
+		unsigned int r;
+
+		if (i < count) {
+			lba = lbas[i];
+			if (lba >= fs->total_lbas)
+				return -EINVAL;
+			vba = sftl_map_get(&fs->map, lba);
+			if (vba == SFTL_UNMAPPED) {
+				memset(out + i * SFTL_LBA_SIZE, 0, SFTL_LBA_SIZE);
+				continue;
+			}
+			if (!sftl_locate(fs, vba, &bank, &page, &slot))
+				return -EIO;
+			block = sftl_sb_of(vba);
+			if (fs->cache_valid && fs->cache_bank == bank &&
+			    fs->cache_block == block && fs->cache_page == page) {
+				const u8 *m = fs->cache_meta + slot * SFTL_META_LBA;
+
+				if (sftl_get32(m + 8) != lba) {
+					sftl_err("lba %u at vba %#x: media says lba %u",
+						 lba, vba, sftl_get32(m + 8));
+					return -EIO;
+				}
+				memcpy(out + i * SFTL_LBA_SIZE,
+				       fs->cache_data + slot * SFTL_LBA_SIZE,
+				       SFTL_LBA_SIZE);
+				continue;
+			}
+			need_add = true;
+		}
+
+		/* Check if this page is already queued in reqs[]. */
+		r = nreq;
+		if (need_add) {
+			for (r = 0; r < nreq; r++)
+				if (reqs[r].bank == bank && reqs[r].block == block &&
+				    reqs[r].page == page)
+					break;
+		}
+
+		/* Flush when done or when adding this LBA would overflow the batch. */
+		if (nreq && (i == count || nitems == SFTL_RD_BATCH * SFTL_LBAS_PER_PAGE ||
+			     (need_add && r == nreq && nreq == SFTL_RD_BATCH))) {
+			unsigned int j;
+
+			ret = fs->ops->read_pages(fs->hw, reqs, nreq);
+			if (ret)
+				return ret;
+			for (j = 0; j < nitems; j++) {
+				const struct sftl_read_req *rq = &reqs[items[j].req_idx];
+				const u8 *m = rq->meta + items[j].slot * SFTL_META_LBA;
+
+				if (!status_ok(rq->status))
+					return -EIO;
+				if (sftl_get32(m + 8) != items[j].lba) {
+					sftl_err("lba %u at (%u,%u,%u): media says lba %u",
+						 items[j].lba, rq->bank, rq->block, rq->page,
+						 sftl_get32(m + 8));
+					return -EIO;
+				}
+				memcpy(out + items[j].out_idx * SFTL_LBA_SIZE,
+				       rq->data + items[j].slot * SFTL_LBA_SIZE,
+				       SFTL_LBA_SIZE);
+			}
+			/* Refresh 1-page cache with the last page of the batch. */
+			if (status_ok(reqs[nreq - 1].status)) {
+				memcpy(fs->cache_data, reqs[nreq - 1].data, SFTL_PAGE_SIZE);
+				memcpy(fs->cache_meta, reqs[nreq - 1].meta, SFTL_META_PAGE);
+				fs->cache_bank = reqs[nreq - 1].bank;
+				fs->cache_block = reqs[nreq - 1].block;
+				fs->cache_page = reqs[nreq - 1].page;
+				fs->cache_valid = true;
+			}
+			nreq = 0;
+			nitems = 0;
+			r = 0;
+		}
+
+		if (need_add) {
+			if (r == nreq) {
+				reqs[nreq].bank = bank;
+				reqs[nreq].block = block;
+				reqs[nreq].page = page;
+				reqs[nreq].slc = false;
+				reqs[nreq].data = fs->rd_data + nreq * SFTL_PAGE_SIZE;
+				reqs[nreq].meta = fs->rd_meta + nreq * SFTL_META_PAGE;
+				reqs[nreq].status = 0;
+				nreq++;
+			}
+			items[nitems].out_idx = i;
+			items[nitems].lba = lba;
+			items[nitems].req_idx = r;
+			items[nitems].slot = slot;
+			nitems++;
+		}
+	}
 	return 0;
 }
 
