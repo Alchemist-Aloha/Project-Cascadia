@@ -1,0 +1,17 @@
+#!/bin/sh
+# Wake a suspended USB host by sending a Left-Shift tap over the HID keyboard
+# gadget (/dev/hidg0).  With the dwc2 + f_hid remote-wakeup patch, writing to
+# /dev/hidg0 while the bus is in L2 suspend triggers USB remote wakeup
+# (DCTL_RMTWKUPSIG) and queues the report.
+set -e
+
+DEV="${1:-/dev/hidg0}"
+if [ ! -c "$DEV" ]; then
+    echo "usb-wake: $DEV not found (is the ConfigFS HID gadget bound?)" >&2
+    exit 1
+fi
+
+# 8-byte boot keyboard report: Left Shift down (modifier 0x02), then release.
+printf '\002\000\000\000\000\000\000\000' > "$DEV"
+sleep 0.05 2>/dev/null || true
+printf '\000\000\000\000\000\000\000\000' > "$DEV"

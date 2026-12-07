@@ -74,6 +74,7 @@ case "${1:-status}" in
         if [ "$(role)" != host ]; then
             if [ -e "$DRV/$DEV" ]; then
                 release_ttygs0
+                [ -w /sys/kernel/config/usb_gadget/g1/UDC ] && echo "" > /sys/kernel/config/usb_gadget/g1/UDC 2>/dev/null || true
                 echo "$DEV" > "$DRV/unbind" || die "could not unbind the gadget"
             fi
             echo host > "$R" || die "could not hand the PHY to the host"
@@ -83,6 +84,7 @@ case "${1:-status}" in
     off)
         echo device > "$R" || die "could not give the PHY back to the gadget"
         [ -e "$DRV/$DEV" ] || echo "$DEV" > "$DRV/bind" || die "could not bind the gadget"
+        [ -w /sys/kernel/config/usb_gadget/g1/UDC ] && echo "$DEV" > /sys/kernel/config/usb_gadget/g1/UDC 2>/dev/null || true
         i=0
         while [ ! -d /sys/class/net/usb0 ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
         ip link set usb0 up 2>/dev/null

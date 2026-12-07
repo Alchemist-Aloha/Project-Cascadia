@@ -18,6 +18,7 @@ mount -t sysfs sysfs /sys
 # clock summary.  It sits under /sys, so the mount --move before switch_root
 # takes it along.
 mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null || true
+mount -t configfs configfs /sys/kernel/config 2>/dev/null || true
 mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
 
 # devpts is not optional once anything wants a terminal it did not inherit.
@@ -62,6 +63,68 @@ fi
 # ---------------------------------------------------------------- verdicts --
 dmesg 2>/dev/null | grep -E "AIC1-REARM|LATE-SMOKE|SOF-TIMER|AIC-TIMER|CALIB:|apple-wdt" \
     | while read x; do msg "  V: $x"; done
+
+# --------------------------------------------------------- usb gadget (g1) ---
+# Composite ConfigFS gadget: CDC ECM (usb0) + CDC ACM (/dev/ttyGS0) +
+# HID Boot Keyboard (/dev/hidg0) with USB Remote Wakeup (bmAttributes 0xe0).
+p105_setup_usb_gadget() {
+    G=/sys/kernel/config/usb_gadget/g1
+    [ -d /sys/kernel/config/usb_gadget ] || { msg "P105: configfs usb_gadget missing"; return 1; }
+    [ -d "$G" ] && return 0
+
+    host_mac=02:10:5a:05:00:01
+    dev_mac=02:10:5a:05:00:02
+    for tok in $(cat /proc/cmdline 2>/dev/null); do
+        case "$tok" in
+            g_cdc.host_addr=*) host_mac="${tok#g_cdc.host_addr=}" ;;
+            g_cdc.dev_addr=*)  dev_mac="${tok#g_cdc.dev_addr=}" ;;
+        esac
+    done
+
+    mkdir -p "$G" || return 1
+    echo 0x1d6b > "$G/idVendor"
+    echo 0x0104 > "$G/idProduct"
+    echo 0x0100 > "$G/bcdDevice"
+    echo 0x0200 > "$G/bcdUSB"
+    echo 0xef   > "$G/bDeviceClass"
+    echo 0x02   > "$G/bDeviceSubClass"
+    echo 0x01   > "$G/bDeviceProtocol"
+
+    mkdir -p "$G/strings/0x409"
+    echo "p105ap"                    > "$G/strings/0x409/serialnumber"
+    echo "Project Cascadia"          > "$G/strings/0x409/manufacturer"
+    echo "iPad mini Linux (CDC+HID)" > "$G/strings/0x409/product"
+
+    mkdir -p "$G/configs/c.1/strings/0x409"
+    echo "CDC ECM + ACM + HID Keyboard" > "$G/configs/c.1/strings/0x409/configuration"
+    # 0x80 (USB1 reserved) | 0x40 (self-powered) | 0x20 (remote wakeup)
+    echo 0xe0 > "$G/configs/c.1/bmAttributes"
+    echo 500  > "$G/configs/c.1/MaxPower"
+
+    mkdir -p "$G/functions/ecm.usb0"
+    echo "$host_mac" > "$G/functions/ecm.usb0/host_addr"
+    echo "$dev_mac"  > "$G/functions/ecm.usb0/dev_addr"
+    ln -s "$G/functions/ecm.usb0" "$G/configs/c.1/"
+
+    mkdir -p "$G/functions/acm.GS0"
+    ln -s "$G/functions/acm.GS0" "$G/configs/c.1/"
+
+    mkdir -p "$G/functions/hid.usb0"
+    echo 1 > "$G/functions/hid.usb0/protocol"
+    echo 1 > "$G/functions/hid.usb0/subclass"
+    echo 8 > "$G/functions/hid.usb0/report_length"
+    printf '\005\001\011\006\241\001\005\007\031\340\051\347\025\000\045\001\165\001\225\010\201\002\225\001\165\010\201\003\225\005\165\001\005\010\031\001\051\005\221\002\225\001\165\003\221\003\225\006\165\010\025\000\045\145\005\007\031\000\051\145\201\000\300' \
+        > "$G/functions/hid.usb0/report_desc"
+    ln -s "$G/functions/hid.usb0" "$G/configs/c.1/"
+
+    for u in /sys/class/udc/*; do
+        [ -e "$u" ] || continue
+        echo "$(basename "$u")" > "$G/UDC"
+        msg "P105: bound configfs gadget g1 (ECM+ACM+HID, wakeup) to $(basename "$u")"
+        break
+    done
+}
+p105_setup_usb_gadget
 
 # --------------------------------------------------------------- usb reset --
 # iBEC leaves the port in its own state; a clean disconnect/reconnect makes the
@@ -164,7 +227,7 @@ p105_refresh_root() {
     # The iPad 2's own (cascadia-board tells the boards apart): its
     # digitizer's, Wi-Fi's and Bluetooth's firmware.
     for f in /sbin/z2-boot /sbin/p105-keys /lib/firmware/P105.mtprops /lib/firmware/mtcal.bin /bin/busybox.static /usr/bin/wifi \
-             /usr/bin/bluetooth /usr/bin/cascadia-board /usr/bin/usb-host /lib/firmware/brcm/BCM4334B0.hcd \
+             /usr/bin/bluetooth /usr/bin/cascadia-board /usr/bin/usb-host /usr/bin/usb-wake /lib/firmware/brcm/BCM4334B0.hcd \
              /lib/firmware/brcm/brcmfmac4334.bin /sbin/nandctl /sbin/iosnand /usr/bin/ios \
              /lib/firmware/K93.mtprops /lib/firmware/brcm/brcmfmac4329-sdio.bin \
              /lib/firmware/brcm/brcmfmac4329-sdio.txt /lib/firmware/brcm/BCM4329C0.hcd \

@@ -291,6 +291,20 @@ if [ -x /usr/local/bin/task-killer ]; then
     setsid /usr/local/bin/task-killer >/tmp/task-killer.log 2>&1 </dev/null &
 fi
 
+# ------------------------------------------------------------------ zram ---
+# Compressed swap in RAM, half of it (lz4, CONFIG_ZRAM_DEF_COMP): 512 MB is
+# tight for the desktop, and swap on the NAND would wear the FTL iOS shares.
+# An older kernel without CONFIG_ZRAM has no zram0 and skips this.
+if [ -e /sys/block/zram0/disksize ] && ! grep -q '^/dev/zram0 ' /proc/swaps; then
+    kb=$(awk '/^MemTotal:/ { print int($2 / 2) }' /proc/meminfo)
+    if echo "${kb}K" > /sys/block/zram0/disksize && mkswap /dev/zram0 >/dev/null &&
+        swapon -p 100 /dev/zram0; then
+        msg "P105: zram swap ${kb} KiB on /dev/zram0"
+    else
+        msg "P105: zram swap setup failed"
+    fi
+fi
+
 # ----------------------------------------------------------------- Wi-Fi ---
 # `wifi auto on` leaves /etc/wifi/auto: join the remembered networks.  In the
 # background -- it waits for wlan0, which brcmfmac makes a few seconds in.

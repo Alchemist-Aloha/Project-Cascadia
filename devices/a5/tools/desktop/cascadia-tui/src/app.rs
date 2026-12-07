@@ -11,12 +11,13 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Gauge, Paragraph};
 use ratatui::Frame;
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[path = "reader.rs"]
 mod reader;
@@ -114,6 +115,7 @@ enum Act {
     Stop,
     Clear,
     Bright(f32),
+    UsbWake,
     PowerOff,
     Confirm(bool),
     WarnOnly,
@@ -231,6 +233,9 @@ pub struct App {
     time: (String, String),
     ticks: u32,
     hits: Vec<(Rect, Act)>,
+    wake_tx: Sender<String>,
+    wake_rx: Receiver<String>,
+    wake_status: Option<(String, Instant)>,
 }
 
 impl App {
@@ -248,6 +253,7 @@ impl App {
         let settings = Settings::parse(&text);
         THEME.store(settings.theme, Relaxed);
         let (tx, rx) = channel();
+        let (wake_tx, wake_rx) = channel();
         let sensors = Arc::new(Mutex::new(Groups::new()));
         let (on, ms) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(1000)));
         {
@@ -318,6 +324,9 @@ impl App {
             time: local_time(),
             ticks: 0,
             hits: vec![],
+            wake_tx,
+            wake_rx,
+            wake_status: None,
         };
         if let Some(o) = old {
             a.save_conf();
@@ -372,12 +381,22 @@ impl App {
             }
         }
         self.sensors_on.store(self.page == 8, Relaxed);
+        if let Some((_, at)) = &self.wake_status {
+            if at.elapsed() >= Duration::from_secs(4) {
+                self.wake_status = None;
+            }
+        }
         self.ticks = self.ticks.wrapping_add(1);
         self.dirty = true;
     }
 
     /// What the job thread sent since.
     pub fn poll(&mut self) {
+        while let Ok(msg) = self.wake_rx.try_recv() {
+            self.push(&format!("[usb-wake] {msg}"));
+            self.wake_status = Some((msg, Instant::now()));
+            self.dirty = true;
+        }
         while let Ok(e) = self.mx.rx.try_recv() {
             self.mx_event(e);
             self.dirty = true;
@@ -595,6 +614,17 @@ impl App {
                     self.bright.0 = v;
                 }
             }
+            Act::UsbWake => {
+                self.wake_status = Some(("waking PC…".into(), Instant::now()));
+                let tx = self.wake_tx.clone();
+                std::thread::spawn(move || {
+                    let msg = match usb_wake("/dev/hidg0") {
+                        Ok(()) => "PC wake sent".into(),
+                        Err(e) => format!("wake failed: {e}"),
+                    };
+                    let _ = tx.send(msg);
+                });
+            }
             Act::PowerOff => self.confirm_off = true,
             Act::Confirm(yes) => {
                 self.confirm_off = false;
@@ -662,6 +692,7 @@ impl App {
         let tgt = self.selected().map(|x| x.0.clone());
         let on = |v: &Option<String>| v.iter().cloned().collect::<Vec<_>>();
         let mut b = match self.page {
+            0 => vec![('w', "Wake PC", Act::UsbWake)],
             1 => vec![
                 ('\n', "Connect", Act::Input(Input::WifiPass)),
                 ('o', "Other network…", Act::Input(Input::WifiSsid)),
@@ -710,6 +741,7 @@ impl App {
                 ('-', "Dimmer", Act::Bright(-1.0)),
                 ('d', "Details", Act::Run("uptime; free -m; df -h /; ip -br addr".into())),
                 ('k', "Kernel log", Act::Run("dmesg | tail -40".into())),
+                ('w', "Wake PC", Act::UsbWake),
                 ('P', "Power off…", Act::PowerOff),
             ],
             6 => vec![(':', "Command", Act::Input(Input::Cmd)), ('c', "Clear", Act::Clear)],
@@ -1072,6 +1104,8 @@ impl App {
             Line::from(Span::styled(line, Style::new().fg(th().primary)))
         } else if let Some((_, cmd)) = &self.job {
             Line::from(Span::styled(format!(" running: {cmd}"), Style::new().fg(th().primary)))
+        } else if let Some((msg, _)) = &self.wake_status {
+            Line::from(Span::styled(format!(" {msg}"), Style::new().fg(th().primary)))
         } else {
             Line::from(Span::styled(" 1-9 ←→ pages · ↑↓ select · ⏎ first button · q quit", Style::new().fg(th().muted)))
         };
@@ -1711,6 +1745,16 @@ fn kv_lines(v: &[(String, String)]) -> Vec<Line<'static>> {
     v.iter().map(|(k, v)| Line::from(vec![Span::styled(format!("{k}  "), Style::new().fg(th().muted)), Span::raw(v.clone())])).collect()
 }
 
+/// Wake a suspended USB host by sending a Left-Shift tap over the HID keyboard
+/// gadget (`/dev/hidg0`).
+fn usb_wake(path: &str) -> Result<(), String> {
+    let mut f = std::fs::OpenOptions::new().write(true).open(path).map_err(|e| format!("{path}: {e}"))?;
+    f.write_all(&[0x02, 0, 0, 0, 0, 0, 0, 0]).map_err(|e| format!("write press: {e}"))?;
+    std::thread::sleep(Duration::from_millis(50));
+    f.write_all(&[0; 8]).map_err(|e| format!("write release: {e}"))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1999,5 +2043,16 @@ mod tests {
         assert!(a.confirm_off);
         a.event(key(KeyCode::Char('n')));
         assert!(!a.confirm_off && a.job.is_none());
+    }
+
+    #[test]
+    fn usb_wake_writes_shift_tap() {
+        let p = std::env::temp_dir().join(format!("cascadia-tui-wake-{}", std::process::id()));
+        std::fs::File::create(&p).unwrap();
+        usb_wake(p.to_str().unwrap()).unwrap();
+        let got = std::fs::read(&p).unwrap();
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(got, vec![0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert!(usb_wake("/nonexistent/cascadia-hidg0").is_err());
     }
 }

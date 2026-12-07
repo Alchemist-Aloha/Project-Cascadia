@@ -1,0 +1,129 @@
+From: Project Cascadia <cascadia@local>
+Subject: [PATCH] usb: dwc2, f_hid: support gadget remote wakeup from L2 suspend
+
+On Apple A5 (apple,s5l8940x-dwc2), the DWC2 controller stays powered and
+ungated during USB L2 suspend (power_down = NONE, no_clock_gating = true).
+However:
+1. dwc2_handle_wakeup_detected_intr() never restored lx_state to DWC2_L0
+   or notified the gadget driver when power_down == NONE and
+   no_clock_gating == true.
+2. dwc2_hsotg_gadget_ops did not implement .wakeup, so a USB gadget
+   (such as HID keyboard/mouse) could not signal remote wakeup to a
+   suspended host.
+3. f_hidg_write() failed with -EAGAIN when the UDC was in L2 suspend
+   without attempting usb_gadget_wakeup().
+
+Fix the L2 resume path for no_clock_gating controllers, implement
+dwc2_hsotg_wakeup() using DCTL_RMTWKUPSIG, and trigger
+usb_gadget_wakeup() from f_hidg_write() when usb_ep_queue() returns
+-EAGAIN.
+
+---
+ drivers/usb/dwc2/core_intr.c          |  5 ++++
+ drivers/usb/dwc2/gadget.c             | 54 +++++++++++++++++++++++++++
+ drivers/usb/gadget/function/f_hid.c   |  6 +++
+ 3 files changed, 65 insertions(+)
+
+diff --git a/drivers/usb/dwc2/core_intr.c b/drivers/usb/dwc2/core_intr.c
+index 1111111..2222222 100644
+--- a/drivers/usb/dwc2/core_intr.c
++++ b/drivers/usb/dwc2/core_intr.c
+@@ -462,6 +462,12 @@ static void dwc2_handle_wakeup_detected_intr(struct dwc2_hsotg *hsotg)
+ 			    DWC2_POWER_DOWN_PARAM_NONE && hsotg->bus_suspended &&
+ 			    !hsotg->params.no_clock_gating)
+ 				dwc2_gadget_exit_clock_gating(hsotg, 0);
++			else if (hsotg->params.power_down ==
++				 DWC2_POWER_DOWN_PARAM_NONE &&
++				 hsotg->params.no_clock_gating) {
++				hsotg->lx_state = DWC2_L0;
++				call_gadget(hsotg, resume);
++			}
+ 		} else {
+ 			/* Change to L0 state */
+ 			hsotg->lx_state = DWC2_L0;
+diff --git a/drivers/usb/dwc2/gadget.c b/drivers/usb/dwc2/gadget.c
+index 1111111..2222222 100644
+--- a/drivers/usb/dwc2/gadget.c
++++ b/drivers/usb/dwc2/gadget.c
+@@ -4868,8 +4868,64 @@ static void dwc2_gadget_set_speed(struct usb_gadget *g,
+ 	spin_unlock_irqrestore(&hsotg->lock, flags);
+ }
+ 
++static int dwc2_hsotg_wakeup(struct usb_gadget *gadget)
++{
++	struct dwc2_hsotg *hsotg = to_hsotg(gadget);
++	unsigned long flags;
++	u32 dctl;
++	u32 dsts;
++
++	spin_lock_irqsave(&hsotg->lock, flags);
++
++	if (!hsotg->remote_wakeup_allowed) {
++		dev_dbg(hsotg->dev, "%s: remote wakeup not allowed\n", __func__);
++		spin_unlock_irqrestore(&hsotg->lock, flags);
++		return -EPERM;
++	}
++
++	if (hsotg->lx_state == DWC2_L0) {
++		spin_unlock_irqrestore(&hsotg->lock, flags);
++		return 0;
++	}
++
++	if (hsotg->lx_state == DWC2_L1) {
++		dwc2_wakeup_from_lpm_l1(hsotg, true);
++		spin_unlock_irqrestore(&hsotg->lock, flags);
++		return 0;
++	}
++
++	dsts = dwc2_readl(hsotg, DSTS);
++	if (!(dsts & DSTS_SUSPSTS)) {
++		hsotg->lx_state = DWC2_L0;
++		spin_unlock_irqrestore(&hsotg->lock, flags);
++		return 0;
++	}
++
++	/*
++	 * USB 2.0 spec 7.1.7.7: drive K-state resume signaling for 1-15 ms.
++	 */
++	dctl = dwc2_readl(hsotg, DCTL);
++	dctl |= DCTL_RMTWKUPSIG;
++	dwc2_writel(hsotg, dctl, DCTL);
++	spin_unlock_irqrestore(&hsotg->lock, flags);
++
++	mdelay(5);
++
++	spin_lock_irqsave(&hsotg->lock, flags);
++	dctl = dwc2_readl(hsotg, DCTL);
++	dctl &= ~DCTL_RMTWKUPSIG;
++	dwc2_writel(hsotg, dctl, DCTL);
++
++	hsotg->lx_state = DWC2_L0;
++	call_gadget(hsotg, resume);
++	spin_unlock_irqrestore(&hsotg->lock, flags);
++
++	return 0;
++}
++
+ static const struct usb_gadget_ops dwc2_hsotg_gadget_ops = {
+ 	.get_frame	= dwc2_hsotg_gadget_getframe,
++	.wakeup		= dwc2_hsotg_wakeup,
+ 	.set_selfpowered	= dwc2_hsotg_set_selfpowered,
+ 	.udc_start		= dwc2_hsotg_udc_start,
+ 	.udc_stop		= dwc2_hsotg_udc_stop,
+diff --git a/drivers/usb/gadget/function/f_hid.c b/drivers/usb/gadget/function/f_hid.c
+index 1111111..2222222 100644
+--- a/drivers/usb/gadget/function/f_hid.c
++++ b/drivers/usb/gadget/function/f_hid.c
+@@ -524,6 +524,12 @@ try_again:
+ 	}
+ 
+ 	status = usb_ep_queue(hidg->in_ep, req, GFP_ATOMIC);
++	if (status == -EAGAIN && hidg->func.config && hidg->func.config->cdev) {
++		int wake_ret = usb_gadget_wakeup(hidg->func.config->cdev->gadget);
++
++		if (wake_ret == 0)
++			status = usb_ep_queue(hidg->in_ep, req, GFP_ATOMIC);
++	}
+ 	if (status < 0)
+ 		goto release_write_pending;
+ 	else
